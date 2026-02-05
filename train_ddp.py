@@ -8,13 +8,14 @@ from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torchvision import datasets
+from tqdm import tqdm
 from model import Model
+from torchinfo import summary
+import matplotlib.pyplot as plt
 
 
 def setup(rank, world_size):
     print(f"Rank {rank} setting up...")
-    os.environ['MASTER_ADDR'] = 'localhost'
-    os.environ['MASTER_PORT'] = '12355'
     dist.init_process_group("nccl", rank=rank, world_size=world_size)
     print(f"Rank {rank} setup complete.")
 
@@ -23,35 +24,104 @@ def cleanup():
     dist.destroy_process_group()
 
 
+def validate(model, valid_loader, criterion, rank, device):
+    """
+    Validation function that accurately aggregates metrics across all GPUs.
+    Fixes: Uses weighted averages for loss to handle varying batch sizes correctly.
+    """
+    model.eval()
+
+    # Store 'sum' of losses/corrects, not 'avg'
+    sum_loss = 0.0
+    sum_correct = 0
+    sum_samples = 0
+
+    with torch.no_grad():
+        for images, labels in valid_loader:
+            images, labels = images.to(device), labels.to(device)
+            outputs = model(images)
+
+            # 1. Calculate Loss (Batch Mean)
+            loss = criterion(outputs, labels)
+
+            # 2. Get Predicted Class (Index)
+            _, predicted = torch.max(outputs.data, 1)
+
+            # 3. Accumulate Exact Sums
+            # Multiply avg loss by batch size to get total loss for this batch
+            batch_size = labels.size(0)
+            sum_loss += loss.item() * batch_size
+            sum_correct += (predicted == labels).sum().item()
+            sum_samples += batch_size
+
+    # Convert to tensors for aggregation
+    metrics = torch.tensor(
+        [sum_loss, sum_correct, sum_samples], dtype=torch.float32).to(device)
+
+    # Aggregate sums across all GPUs
+    # This sums up: [Global_Loss_Sum, Global_Correct_Sum, Global_Sample_Count]
+    dist.all_reduce(metrics, op=dist.ReduceOp.SUM)
+
+    # Unpack aggregated values
+    global_loss_sum = metrics[0].item()
+    global_correct_sum = metrics[1].item()
+    global_total_samples = metrics[2].item()
+
+    # Calculate True Averages
+    # Avoid division by zero if dataset is empty
+    if global_total_samples == 0:
+        return 0.0, 0.0
+
+    avg_loss = global_loss_sum / global_total_samples
+    accuracy = 100.0 * global_correct_sum / global_total_samples
+
+    return avg_loss, accuracy
+
+
 def train_model(rank, world_size):
     setup(rank, world_size)
 
     # 1. Hyperparameters
-    BATCH_SIZE = 32
+    BATCH_SIZE = 128
     NUM_EPOCHS = 10
-    LEARNING_RATE = 0.001 * world_size  # Scale LR by number of GPUs
+    LEARNING_RATE = 1e-3
     DATA_DIR = "exam_dataset"
+    NUM_CLASSES = 100
+    PRETRAIN = False
 
     # 2. Model Setup
-    # Initialize model and move to specific GPU rank
-    model = Model(num_classes=2, pretrained=True).to(rank)
+    model = Model(num_classes=NUM_CLASSES, pretrained=PRETRAIN).to(rank)
+
+    if rank == 0:
+        summary(model, (1, 3, 224, 224))
+
     model = DDP(model, device_ids=[rank])
-
-    transform = model.module.get_preprocessing()  # Access class method via .module
-
+    # transform = model.module.get_preprocessing()
     # 3. Data Preparation with DistributedSampler
     train_dataset = datasets.ImageFolder(
-        root=f"{DATA_DIR}/train", transform=transform)
+        root=f"{DATA_DIR}/train", transform=model.module.get_training_transforms())
+    valid_dataset = datasets.ImageFolder(
+        root=f"{DATA_DIR}/valid", transform=model.module.get_validation_transforms())
 
-    # Sampler ensures each GPU sees a unique subset of the data
     train_sampler = DistributedSampler(
-        train_dataset, num_replicas=world_size, rank=rank)
+        train_dataset, num_replicas=world_size, rank=rank, shuffle=True)
+    valid_sampler = DistributedSampler(
+        valid_dataset, num_replicas=world_size, rank=rank, shuffle=False)
 
     train_loader = DataLoader(
         train_dataset,
         batch_size=BATCH_SIZE,
-        shuffle=False,  # Sampler handles shuffling
+        shuffle=False,
         sampler=train_sampler,
+        num_workers=4,
+        pin_memory=True
+    )
+
+    valid_loader = DataLoader(
+        valid_dataset,
+        batch_size=BATCH_SIZE,
+        shuffle=False,
+        sampler=valid_sampler,
         num_workers=4,
         pin_memory=True
     )
@@ -59,12 +129,27 @@ def train_model(rank, world_size):
     criterion = nn.CrossEntropyLoss().to(rank)
     optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE)
 
+    # Track metrics for plotting
+    train_losses = []
+    val_losses = []
+    val_accuracies = []
+
     # 4. Training Loop
     for epoch in range(NUM_EPOCHS):
-        train_sampler.set_epoch(epoch)  # Essential for shuffling in DDP
+        train_sampler.set_epoch(epoch)
         model.train()
 
-        for images, labels in train_loader:
+        # Initialize progress bar only on rank 0
+        if rank == 0:
+            pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{NUM_EPOCHS}",
+                        total=len(train_loader))
+        else:
+            pbar = train_loader
+
+        epoch_loss = 0.0
+        num_batches = 0
+
+        for images, labels in pbar:
             images, labels = images.to(rank), labels.to(rank)
 
             optimizer.zero_grad()
@@ -73,14 +158,71 @@ def train_model(rank, world_size):
             loss.backward()
             optimizer.step()
 
-        if rank == 0:
-            print(f"Epoch {epoch+1} complete on Master Node.")
+            epoch_loss += loss.item()
+            num_batches += 1
 
-    # 5. Save only from rank 0
+            if rank == 0:
+                pbar.set_postfix({'loss': f'{loss.item():.4f}',
+                                 'avg_loss': f'{epoch_loss/num_batches:.4f}'})
+
+        avg_train_loss = epoch_loss / num_batches
+
+        # 5. Validation
+        val_loss, val_acc = validate(
+            model, valid_loader, criterion, rank, rank)
+
+        if rank == 0:
+            train_losses.append(avg_train_loss)
+            val_losses.append(val_loss)
+            val_accuracies.append(val_acc)
+
+            print(f"Epoch {epoch+1}/{NUM_EPOCHS} - "
+                  f"Train Loss: {avg_train_loss:.4f} - "
+                  f"Val Loss: {val_loss:.4f} - "
+                  f"Val Acc: {val_acc:.2f}%")
+
+    # 6. Save model and plot results (only on rank 0)
     if rank == 0:
+        print("Saving model...")
         torch.save(model.module.state_dict(), "mobilenet_v3_ddp.pth")
+        print("Model saved successfully!")
+
+        # Plot training curves
+        plot_training_curves(train_losses, val_losses,
+                             val_accuracies, NUM_EPOCHS)
 
     cleanup()
+
+
+def plot_training_curves(train_losses, val_losses, val_accuracies, num_epochs):
+    """Plot and save training curves"""
+    epochs = range(1, num_epochs + 1)
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
+
+    # Plot losses
+    ax1.plot(epochs, train_losses, 'b-o', label='Training Loss', linewidth=2)
+    ax1.plot(epochs, val_losses, 'r-o', label='Validation Loss', linewidth=2)
+    ax1.set_xlabel('Epoch', fontsize=12)
+    ax1.set_ylabel('Loss', fontsize=12)
+    ax1.set_title('Training and Validation Loss',
+                  fontsize=14, fontweight='bold')
+    ax1.legend(fontsize=10)
+    ax1.grid(True, alpha=0.3)
+
+    # Plot accuracy
+    ax2.plot(epochs, val_accuracies, 'g-o',
+             label='Validation Accuracy', linewidth=2)
+    ax2.set_xlabel('Epoch', fontsize=12)
+    ax2.set_ylabel('Accuracy (%)', fontsize=12)
+    ax2.set_title('Validation Accuracy', fontsize=14, fontweight='bold')
+    ax2.legend(fontsize=10)
+    ax2.grid(True, alpha=0.3)
+
+    plt.tight_layout()
+    plt.savefig('training_curves_ddp.png', dpi=300, bbox_inches='tight')
+    print("Training curves saved as 'training_curves_ddp.png'")
+    plt.close()
 
 
 def main():
