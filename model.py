@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
-from torchvision.models import mobilenet_v3_small, MobileNet_V3_Small_Weights
+from torchvision.models import mobilenet_v2, MobileNet_V2_Weights
+from torchvision import transforms
 
 
 class Model(nn.Module):
@@ -11,19 +12,22 @@ class Model(nn.Module):
             pretrained (bool): Whether to load ImageNet weights.
         """
         super(Model, self).__init__()
+
         # Load backbone
-        weights = MobileNet_V3_Small_Weights.DEFAULT if pretrained else None
-        self.network = mobilenet_v3_small(weights=weights)
-        # MobileNetV3 Small classifier is a Sequential block:
-        # [0] Linear, [1] Hardswish, [2] Dropout, [3] Linear
-        # We replace index [3] to match our custom class count
+        weights = MobileNet_V2_Weights.DEFAULT if pretrained else None
+        self.network = mobilenet_v2(weights=weights)
+
+        # MobileNetV2 classifier is a Sequential block:
+        # [0] Dropout
+        # [1] Linear (1280 -> 1000)
+        # We replace the final Linear layer [-1] to match our custom class count.
         in_features = self.network.classifier[-1].in_features
         self.network.classifier[-1] = nn.Linear(in_features, num_classes)
 
     def forward(self, x):
         """
         Standard forward pass.
-        Input shape: (Batch, 3, H, W)
+        Input shape: (Batch, 3, 224, 224)
         """
         return self.network(x)
 
@@ -32,11 +36,49 @@ class Model(nn.Module):
         Returns the specific transforms (resize, crop, normalize)
         required for this model's pretrained weights.
         """
-        return MobileNet_V3_Small_Weights.DEFAULT.transforms()
+        return MobileNet_V2_Weights.DEFAULT.transforms()
+
+    def get_training_transforms(self):
+        """
+        Returns augmented transforms for training.
+        Includes the base preprocessing + data augmentation techniques.
+        """
+        train_transform = transforms.Compose([
+            transforms.Resize(256),
+            transforms.RandomResizedCrop(224, scale=(0.8, 1.0)),
+            transforms.RandomHorizontalFlip(p=0.5),
+            transforms.RandomRotation(degrees=15),
+            transforms.ColorJitter(
+                brightness=0.2,
+                contrast=0.2,
+                saturation=0.2,
+                hue=0.1
+            ),
+            transforms.RandomAffine(
+                degrees=0,
+                translate=(0.1, 0.1),
+                scale=(0.9, 1.1)
+            ),
+            transforms.ToTensor(),
+            transforms.Normalize(
+                mean=[0.485, 0.456, 0.406],  # ImageNet mean
+                std=[0.229, 0.224, 0.225]     # ImageNet std
+            ),
+            transforms.RandomErasing(p=0.3, scale=(0.02, 0.15))
+        ])
+
+        return train_transform
+
+    def get_validation_transforms(self):
+        """
+        Returns transforms for validation/testing (no augmentation).
+        """
+        return self.get_preprocessing()
 
     def freeze_backbone(self, freeze=True):
         """
         Freezes all layers except the final classifier for fine-tuning.
         """
+        # MobileNetV2 has a .features attribute, so this standard method works perfectly.
         for param in self.network.features.parameters():
             param.requires_grad = not freeze
