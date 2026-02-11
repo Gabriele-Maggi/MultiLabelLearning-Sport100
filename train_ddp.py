@@ -9,19 +9,10 @@ from torch.utils.data.distributed import DistributedSampler
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torchvision import datasets
 from tqdm import tqdm
-from model import Model
 from torchinfo import summary
 import matplotlib.pyplot as plt
 
-
-def setup(rank, world_size):
-    print(f"Rank {rank} setting up...")
-    dist.init_process_group("nccl", rank=rank, world_size=world_size)
-    print(f"Rank {rank} setup complete.")
-
-
-def cleanup():
-    dist.destroy_process_group()
+from libs import *
 
 
 def validate(model, valid_loader, criterion, rank, device):
@@ -83,14 +74,25 @@ def train_model(rank, world_size):
 
     # 1. Hyperparameters
     BATCH_SIZE = 128
-    NUM_EPOCHS = 10
+    NUM_EPOCHS = 20
     LEARNING_RATE = 1e-3
     DATA_DIR = "exam_dataset"
     NUM_CLASSES = 100
     PRETRAIN = False
 
     # 2. Model Setup
-    model = Model(num_classes=NUM_CLASSES, pretrained=PRETRAIN).to(rank)
+    model_base = Model(num_classes=NUM_CLASSES, pretrained=PRETRAIN).to(rank)
+
+    con_model = load_contrastive_model(
+        "./Models/mobilenet_v2_ssl_pretrain.pth")
+
+    model = create_downstream_model(con_model,
+                                    num_classes=NUM_CLASSES,
+                                    freeze_backbone=False,      # Freeze backbone
+                                    freeze_projector=False,     # Freeze projector too
+                                    # Use projector output (256D instead of 1280D)
+                                    use_projector_features=True
+                                    ).to(rank)
 
     if rank == 0:
         summary(model, (1, 3, 224, 224))
@@ -99,9 +101,9 @@ def train_model(rank, world_size):
     # transform = model.module.get_preprocessing()
     # 3. Data Preparation with DistributedSampler
     train_dataset = datasets.ImageFolder(
-        root=f"{DATA_DIR}/train", transform=model.module.get_training_transforms())
+        root=f"{DATA_DIR}/train", transform=model_base.get_training_transforms())
     valid_dataset = datasets.ImageFolder(
-        root=f"{DATA_DIR}/valid", transform=model.module.get_validation_transforms())
+        root=f"{DATA_DIR}/valid", transform=model_base.get_validation_transforms())
 
     train_sampler = DistributedSampler(
         train_dataset, num_replicas=world_size, rank=rank, shuffle=True)
@@ -184,7 +186,8 @@ def train_model(rank, world_size):
     # 6. Save model and plot results (only on rank 0)
     if rank == 0:
         print("Saving model...")
-        torch.save(model.module.state_dict(), "mobilenet_v3_ddp.pth")
+        torch.save(model.module.state_dict(),
+                   "./Models/mobilenet_v2_cont_ddp.pth")
         print("Model saved successfully!")
 
         # Plot training curves

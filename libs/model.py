@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 from torchvision.models import mobilenet_v2, MobileNet_V2_Weights
 from torchvision import transforms
+from .contrastive_model import *
 
 
 class Model(nn.Module):
@@ -12,7 +13,6 @@ class Model(nn.Module):
             pretrained (bool): Whether to load ImageNet weights.
         """
         super(Model, self).__init__()
-
         # Load backbone
         weights = MobileNet_V2_Weights.DEFAULT if pretrained else None
         self.network = mobilenet_v2(weights=weights)
@@ -82,3 +82,24 @@ class Model(nn.Module):
         # MobileNetV2 has a .features attribute, so this standard method works perfectly.
         for param in self.network.features.parameters():
             param.requires_grad = not freeze
+
+
+def load_model(model_base, checkpoint_path, device='cpu', pretrained_backbone=False):
+    """
+    Loads a saved ContrastiveModel from a checkpoint.
+
+    Args:
+        checkpoint_path (str): Path to the .pth or .pt file.
+        device (str): 'cuda' or 'cpu'.
+        pretrained_backbone (bool): Whether the architecture should initialize
+                                    with ImageNet weights before loading checkpoint.
+
+    Returns:
+        model (ContrastiveModel): The model with loaded weights in eval mode.
+    """
+
+    model = model_base(pretrained=pretrained_backbone)
+    state_dict = torch.load(checkpoint_path, map_location=torch.device(device))
+    model.load_state_dict(state_dict)
+
+    return model
