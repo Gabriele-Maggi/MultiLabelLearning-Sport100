@@ -1,18 +1,18 @@
 import os
+
+import matplotlib.pyplot as plt
 import torch
-import torch.nn as nn
-import torch.optim as optim
 import torch.distributed as dist
 import torch.multiprocessing as mp
+import torch.nn as nn
+import torch.optim as optim
+from libs import *
+from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
-from torch.nn.parallel import DistributedDataParallel as DDP
-from torchvision import datasets
-from tqdm import tqdm
 from torchinfo import summary
-import matplotlib.pyplot as plt
-
-from libs import *
+from torchvision import datasets, models
+from tqdm import tqdm
 
 
 def validate(model, valid_loader, criterion, rank, device):
@@ -47,7 +47,8 @@ def validate(model, valid_loader, criterion, rank, device):
 
     # Convert to tensors for aggregation
     metrics = torch.tensor(
-        [sum_loss, sum_correct, sum_samples], dtype=torch.float32).to(device)
+        [sum_loss, sum_correct, sum_samples], dtype=torch.float32
+    ).to(device)
 
     # Aggregate sums across all GPUs
     # This sums up: [Global_Loss_Sum, Global_Correct_Sum, Global_Sample_Count]
@@ -83,16 +84,15 @@ def train_model(rank, world_size):
     # 2. Model Setup
     model_base = Model(num_classes=NUM_CLASSES, pretrained=PRETRAIN).to(rank)
 
-    con_model = load_contrastive_model(
-        "./Models/mobilenet_v2_ssl_pretrain.pth")
-
-    model = create_downstream_model(con_model,
-                                    num_classes=NUM_CLASSES,
-                                    freeze_backbone=False,      # Freeze backbone
-                                    freeze_projector=False,     # Freeze projector too
-                                    # Use projector output (256D instead of 1280D)
-                                    use_projector_features=True
-                                    ).to(rank)
+    con_model = load_contrastive_model("./Models/mobilenet_v2_ssl_pretrain.pth")
+    model = create_downstream_model(
+        con_model,
+        num_classes=NUM_CLASSES,
+        freeze_backbone=False,  # Freeze backbone
+        freeze_projector=False,  # Freeze projector too
+        # Use projector output (256D instead of 1280D)
+        use_projector_features=True,
+    ).to(rank)
 
     if rank == 0:
         summary(model, (1, 3, 224, 224))
@@ -101,14 +101,18 @@ def train_model(rank, world_size):
     # transform = model.module.get_preprocessing()
     # 3. Data Preparation with DistributedSampler
     train_dataset = datasets.ImageFolder(
-        root=f"{DATA_DIR}/train", transform=model_base.get_training_transforms())
+        root=f"{DATA_DIR}/train", transform=model_base.get_training_transforms()
+    )
     valid_dataset = datasets.ImageFolder(
-        root=f"{DATA_DIR}/valid", transform=model_base.get_validation_transforms())
+        root=f"{DATA_DIR}/valid", transform=model_base.get_validation_transforms()
+    )
 
     train_sampler = DistributedSampler(
-        train_dataset, num_replicas=world_size, rank=rank, shuffle=True)
+        train_dataset, num_replicas=world_size, rank=rank, shuffle=True
+    )
     valid_sampler = DistributedSampler(
-        valid_dataset, num_replicas=world_size, rank=rank, shuffle=False)
+        valid_dataset, num_replicas=world_size, rank=rank, shuffle=False
+    )
 
     train_loader = DataLoader(
         train_dataset,
@@ -116,7 +120,7 @@ def train_model(rank, world_size):
         shuffle=False,
         sampler=train_sampler,
         num_workers=4,
-        pin_memory=True
+        pin_memory=True,
     )
 
     valid_loader = DataLoader(
@@ -125,11 +129,12 @@ def train_model(rank, world_size):
         shuffle=False,
         sampler=valid_sampler,
         num_workers=4,
-        pin_memory=True
+        pin_memory=True,
     )
 
     criterion = nn.CrossEntropyLoss().to(rank)
     optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE)
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, "min")
 
     # Track metrics for plotting
     train_losses = []
@@ -143,8 +148,11 @@ def train_model(rank, world_size):
 
         # Initialize progress bar only on rank 0
         if rank == 0:
-            pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{NUM_EPOCHS}",
-                        total=len(train_loader))
+            pbar = tqdm(
+                train_loader,
+                desc=f"Epoch {epoch + 1}/{NUM_EPOCHS}",
+                total=len(train_loader),
+            )
         else:
             pbar = train_loader
 
@@ -164,35 +172,40 @@ def train_model(rank, world_size):
             num_batches += 1
 
             if rank == 0:
-                pbar.set_postfix({'loss': f'{loss.item():.4f}',
-                                 'avg_loss': f'{epoch_loss/num_batches:.4f}'})
+                pbar.set_postfix(
+                    {
+                        "loss": f"{loss.item():.4f}",
+                        "avg_loss": f"{epoch_loss / num_batches:.4f}",
+                    }
+                )
 
         avg_train_loss = epoch_loss / num_batches
 
         # 5. Validation
-        val_loss, val_acc = validate(
-            model, valid_loader, criterion, rank, rank)
+        val_loss, val_acc = validate(model, valid_loader, criterion, rank, rank)
 
         if rank == 0:
             train_losses.append(avg_train_loss)
             val_losses.append(val_loss)
             val_accuracies.append(val_acc)
 
-            print(f"Epoch {epoch+1}/{NUM_EPOCHS} - "
-                  f"Train Loss: {avg_train_loss:.4f} - "
-                  f"Val Loss: {val_loss:.4f} - "
-                  f"Val Acc: {val_acc:.2f}%")
+            print(
+                f"Epoch {epoch + 1}/{NUM_EPOCHS} - "
+                f"Train Loss: {avg_train_loss:.4f} - "
+                f"Val Loss: {val_loss:.4f} - "
+                f"Val Acc: {val_acc:.2f}%"
+            )
+
+        scheduler.step(val_loss)
 
     # 6. Save model and plot results (only on rank 0)
     if rank == 0:
         print("Saving model...")
-        torch.save(model.module.state_dict(),
-                   "./Models/mobilenet_v2_cont_ddp.pth")
+        torch.save(model.module.state_dict(), "./Models/mobilenet_v2_cont_ddp.pth")
         print("Model saved successfully!")
 
         # Plot training curves
-        plot_training_curves(train_losses, val_losses,
-                             val_accuracies, NUM_EPOCHS)
+        plot_training_curves(train_losses, val_losses, val_accuracies, NUM_EPOCHS)
 
     cleanup()
 
@@ -204,26 +217,24 @@ def plot_training_curves(train_losses, val_losses, val_accuracies, num_epochs):
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5))
 
     # Plot losses
-    ax1.plot(epochs, train_losses, 'b-o', label='Training Loss', linewidth=2)
-    ax1.plot(epochs, val_losses, 'r-o', label='Validation Loss', linewidth=2)
-    ax1.set_xlabel('Epoch', fontsize=12)
-    ax1.set_ylabel('Loss', fontsize=12)
-    ax1.set_title('Training and Validation Loss',
-                  fontsize=14, fontweight='bold')
+    ax1.plot(epochs, train_losses, "b-o", label="Training Loss", linewidth=2)
+    ax1.plot(epochs, val_losses, "r-o", label="Validation Loss", linewidth=2)
+    ax1.set_xlabel("Epoch", fontsize=12)
+    ax1.set_ylabel("Loss", fontsize=12)
+    ax1.set_title("Training and Validation Loss", fontsize=14, fontweight="bold")
     ax1.legend(fontsize=10)
     ax1.grid(True, alpha=0.3)
 
     # Plot accuracy
-    ax2.plot(epochs, val_accuracies, 'g-o',
-             label='Validation Accuracy', linewidth=2)
-    ax2.set_xlabel('Epoch', fontsize=12)
-    ax2.set_ylabel('Accuracy (%)', fontsize=12)
-    ax2.set_title('Validation Accuracy', fontsize=14, fontweight='bold')
+    ax2.plot(epochs, val_accuracies, "g-o", label="Validation Accuracy", linewidth=2)
+    ax2.set_xlabel("Epoch", fontsize=12)
+    ax2.set_ylabel("Accuracy (%)", fontsize=12)
+    ax2.set_title("Validation Accuracy", fontsize=14, fontweight="bold")
     ax2.legend(fontsize=10)
     ax2.grid(True, alpha=0.3)
 
     plt.tight_layout()
-    plt.savefig('training_curves_ddp.png', dpi=300, bbox_inches='tight')
+    plt.savefig("training_curves_ddp.png", dpi=300, bbox_inches="tight")
     print("Training curves saved as 'training_curves_ddp.png'")
     plt.close()
 

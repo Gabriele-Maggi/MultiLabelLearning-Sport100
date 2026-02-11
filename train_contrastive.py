@@ -1,19 +1,20 @@
 import os
+
+import matplotlib.pyplot as plt
 import torch
-import torch.nn as nn
-import torch.optim as optim
 import torch.distributed as dist
 import torch.multiprocessing as mp
+import torch.nn as nn
+import torch.optim as optim
+from libs import *
+from pytorch_metric_learning import losses
+from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
-from torch.nn.parallel import DistributedDataParallel as DDP
+from torchinfo import summary
 from torchvision import datasets
 from tqdm import tqdm
-from torchinfo import summary
-import matplotlib.pyplot as plt
-from pytorch_metric_learning import losses
 
-from libs import *
 
 
 def train_model(rank, world_size):
@@ -36,11 +37,14 @@ def train_model(rank, world_size):
     model = DDP(model, device_ids=[rank])
     # transform = model.module.get_preprocessing()
     # 3. Data Preparation with DistributedSampler
-    train_dataset = datasets.ImageFolder(
-        root=f"{DATA_DIR}/train")
+    train_dataset = datasets.ImageFolder(root=f"{DATA_DIR}/train")
 
     train_loader, train_sampler = create_ddp_loaders(
-        ContrastiveDataset, train_dataset, model.module.get_contrastive_transforms(), BATCH_SIZE)
+        ContrastiveDataset,
+        train_dataset,
+        model.module.get_contrastive_transforms(),
+        BATCH_SIZE,
+    )
 
     criterion = losses.NTXentLoss(temperature=0.5).to(rank)
     optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE)
@@ -55,8 +59,11 @@ def train_model(rank, world_size):
 
         # Initialize progress bar only on rank 0
         if rank == 0:
-            pbar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{NUM_EPOCHS}",
-                        total=len(train_loader))
+            pbar = tqdm(
+                train_loader,
+                desc=f"Epoch {epoch + 1}/{NUM_EPOCHS}",
+                total=len(train_loader),
+            )
         else:
             pbar = train_loader
 
@@ -64,9 +71,10 @@ def train_model(rank, world_size):
         num_batches = 0
 
         for img1, img2 in pbar:
-
-            img1, img2 = img1.to(rank, non_blocking=True), img2.to(
-                rank, non_blocking=True)
+            img1, img2 = (
+                img1.to(rank, non_blocking=True),
+                img2.to(rank, non_blocking=True),
+            )
 
             batch_size = img1.size(0)
             optimizer.zero_grad(set_to_none=True)
@@ -86,8 +94,12 @@ def train_model(rank, world_size):
             num_batches += 1
 
             if rank == 0:
-                pbar.set_postfix({'loss': f'{loss.item():.4f}',
-                                 'avg_loss': f'{epoch_loss/num_batches:.4f}'})
+                pbar.set_postfix(
+                    {
+                        "loss": f"{loss.item():.4f}",
+                        "avg_loss": f"{epoch_loss / num_batches:.4f}",
+                    }
+                )
 
         avg_train_loss = epoch_loss / num_batches
 
@@ -97,8 +109,7 @@ def train_model(rank, world_size):
     # 6 Save model and plot results (only on rank 0)
     if rank == 0:
         print("Saving model...")
-        torch.save(model.module.state_dict(),
-                   "./Models/mobilenet_v2_ssl_pretrain.pth")
+        torch.save(model.module.state_dict(), "./Models/mobilenet_v2_ssl_pretrain.pth")
         print("Model saved successfully!")
 
     cleanup()
