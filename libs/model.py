@@ -1,7 +1,8 @@
 import torch
 import torch.nn as nn
-from torchvision.models import mobilenet_v2, MobileNet_V2_Weights
 from torchvision import transforms
+from torchvision.models import MobileNet_V2_Weights, mobilenet_v2
+
 from .contrastive_model import *
 
 
@@ -24,6 +25,9 @@ class Model(nn.Module):
         in_features = self.network.classifier[-1].in_features
         self.network.classifier[-1] = nn.Linear(in_features, num_classes)
 
+    def return_backbone(self):
+        return self.network.features, self.network.classifier[0].in_features
+
     def forward(self, x):
         """
         Standard forward pass.
@@ -43,29 +47,26 @@ class Model(nn.Module):
         Returns augmented transforms for training.
         Includes the base preprocessing + data augmentation techniques.
         """
-        train_transform = transforms.Compose([
-            transforms.Resize(256),
-            transforms.RandomResizedCrop(224, scale=(0.8, 1.0)),
-            transforms.RandomHorizontalFlip(p=0.5),
-            transforms.RandomRotation(degrees=15),
-            transforms.ColorJitter(
-                brightness=0.2,
-                contrast=0.2,
-                saturation=0.2,
-                hue=0.1
-            ),
-            transforms.RandomAffine(
-                degrees=0,
-                translate=(0.1, 0.1),
-                scale=(0.9, 1.1)
-            ),
-            transforms.ToTensor(),
-            transforms.Normalize(
-                mean=[0.485, 0.456, 0.406],  # ImageNet mean
-                std=[0.229, 0.224, 0.225]     # ImageNet std
-            ),
-            transforms.RandomErasing(p=0.3, scale=(0.02, 0.15))
-        ])
+        train_transform = transforms.Compose(
+            [
+                transforms.Resize(256),
+                transforms.RandomResizedCrop(224, scale=(0.8, 1.0)),
+                transforms.RandomHorizontalFlip(p=0.5),
+                transforms.RandomRotation(degrees=15),
+                transforms.ColorJitter(
+                    brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1
+                ),
+                transforms.RandomAffine(
+                    degrees=0, translate=(0.1, 0.1), scale=(0.9, 1.1)
+                ),
+                transforms.ToTensor(),
+                transforms.Normalize(
+                    mean=[0.485, 0.456, 0.406],  # ImageNet mean
+                    std=[0.229, 0.224, 0.225],  # ImageNet std
+                ),
+                transforms.RandomErasing(p=0.3, scale=(0.02, 0.15)),
+            ]
+        )
 
         return train_transform
 
@@ -84,7 +85,7 @@ class Model(nn.Module):
             param.requires_grad = not freeze
 
 
-def load_model(model_base, checkpoint_path, device='cpu', pretrained_backbone=False):
+def load_model(model_base, checkpoint_path, device="cpu", pretrained_backbone=False):
     """
     Loads a saved ContrastiveModel from a checkpoint.
 

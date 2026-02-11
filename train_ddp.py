@@ -1,5 +1,8 @@
 import os
 
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
+
+
 import matplotlib.pyplot as plt
 import torch
 import torch.distributed as dist
@@ -10,6 +13,7 @@ from libs import *
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
+from torch.utils.tensorboard import SummaryWriter
 from torchinfo import summary
 from torchvision import datasets, models
 from tqdm import tqdm
@@ -80,6 +84,14 @@ def train_model(rank, world_size):
     DATA_DIR = "exam_dataset"
     NUM_CLASSES = 100
     PRETRAIN = False
+
+    # TensorBoard setup (only on rank 0)
+    writer = None
+    if rank == 0:
+        log_dir = "./runs/mobilenet_v2_cont_ddp"
+        os.makedirs(log_dir, exist_ok=True)
+        writer = SummaryWriter(log_dir=log_dir)
+        print(f"TensorBoard logs will be saved to: {log_dir}")
 
     # 2. Model Setup
     model_base = Model(num_classes=NUM_CLASSES, pretrained=PRETRAIN).to(rank)
@@ -189,6 +201,12 @@ def train_model(rank, world_size):
             val_losses.append(val_loss)
             val_accuracies.append(val_acc)
 
+            # Log to TensorBoard
+            writer.add_scalar("Loss/train", avg_train_loss, epoch)
+            writer.add_scalar("Loss/validation", val_loss, epoch)
+            writer.add_scalar("Accuracy/validation", val_acc, epoch)
+            writer.add_scalar("Learning_rate", optimizer.param_groups[0]["lr"], epoch)
+
             print(
                 f"Epoch {epoch + 1}/{NUM_EPOCHS} - "
                 f"Train Loss: {avg_train_loss:.4f} - "
@@ -206,6 +224,10 @@ def train_model(rank, world_size):
 
         # Plot training curves
         plot_training_curves(train_losses, val_losses, val_accuracies, NUM_EPOCHS)
+
+        # Close TensorBoard writer
+        writer.close()
+        print(f"TensorBoard logs saved. Run: tensorboard --logdir=./runs")
 
     cleanup()
 
