@@ -33,7 +33,6 @@ class MultiTaskDataset(Dataset):
     """
 
     def __init__(self, base_dataset, transform=None):
-    ):
         """
         Args:
             base_dataset: A dataset with images and class indices (e.g., ImageFolder)
@@ -62,7 +61,7 @@ class MultiTaskDataset(Dataset):
 
     def __getitem__(self, idx):
         img, class_idx = self.base_dataset[idx]
-
+        # print(img)
         # Apply transform if provided
         if self.transform:
             img = self.transform(img)

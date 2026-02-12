@@ -1,5 +1,7 @@
 import os
 
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
+
 import matplotlib.pyplot as plt
 import torch
 import torch.distributed as dist
@@ -10,6 +12,7 @@ from libs import *
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
+from torch.utils.tensorboard import SummaryWriter
 from torchinfo import summary
 from torchvision import datasets
 from tqdm import tqdm
@@ -19,7 +22,7 @@ def train_multitask_model(rank, world_size):
     setup(rank, world_size)
 
     # 1. Hyperparameters
-    BATCH_SIZE = 64
+    BATCH_SIZE = 256
     NUM_EPOCHS = 50
     LEARNING_RATE = 1e-3
     DATA_DIR = "exam_dataset"
@@ -30,7 +33,15 @@ def train_multitask_model(rank, world_size):
     NUM_OBJ_CLASSES = 5
     NUM_TYPE_CLASSES = 2
 
-    PRETRAIN = True  # Load pretrained backbone
+    PRETRAIN = False  # Load pretrained backbone
+
+    # TensorBoard setup (only on rank 0)
+    writer = None
+    if rank == 0:
+        log_dir = "./runs/multitask_model"
+        os.makedirs(log_dir, exist_ok=True)
+        writer = SummaryWriter(log_dir=log_dir)
+        print(f"TensorBoard logs will be saved to: {log_dir}")
 
     # 2. Model Setup
     model = MultiTaskModel(
@@ -45,13 +56,12 @@ def train_multitask_model(rank, world_size):
     if rank == 0:
         summary(model, (1, 3, 224, 224))
 
-    model = DDP(model, device_ids=[rank])
+    transform = model.get_training_trasforms()
+    model = DDP(model, device_ids=[rank], find_unused_parameters=True)
 
     # 3. Data Preparation with DistributedSampler
     # Base dataset
     base_train_dataset = datasets.ImageFolder(root=f"{DATA_DIR}/train")
-
-    transform = model.get_training_trasform()
 
     train_loader, train_sampler = create_ddp_loaders(
         MultiTaskDataset,
@@ -62,9 +72,7 @@ def train_multitask_model(rank, world_size):
 
     # 4. Optimizer and Scheduler
     optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE)
-    scheduler = optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer, mode="min", factor=0.5, patience=5, verbose=(rank == 0)
-    )
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min")
 
     # Track metrics for plotting
     train_losses = {"total": [], "env": [], "obj": [], "type": []}
@@ -133,6 +141,13 @@ def train_multitask_model(rank, world_size):
             for key, value in avg_losses.items():
                 train_losses[key].append(value)
 
+            # Log to TensorBoard
+            writer.add_scalar("Loss/total", avg_losses["total"], epoch)
+            writer.add_scalar("Loss/environment", avg_losses["env"], epoch)
+            writer.add_scalar("Loss/object", avg_losses["obj"], epoch)
+            writer.add_scalar("Loss/type", avg_losses["type"], epoch)
+            writer.add_scalar("Learning_rate", optimizer.param_groups[0]["lr"], epoch)
+
             print(f"\nEpoch {epoch + 1}/{NUM_EPOCHS} Summary:")
             print(f"  Total Loss: {avg_losses['total']:.4f}")
             print(f"  Env Loss: {avg_losses['env']:.4f}")
@@ -140,7 +155,7 @@ def train_multitask_model(rank, world_size):
             print(f"  Type Loss: {avg_losses['type']:.4f}")
             print(f"  LR: {optimizer.param_groups[0]['lr']:.6f}\n")
 
-    # 6. Save model and plot results (only on rank 0)
+        # 6. Save model and plot results (only on rank 0)
     if rank == 0:
         print("Saving model...")
         os.makedirs("./Models", exist_ok=True)
@@ -149,6 +164,10 @@ def train_multitask_model(rank, world_size):
 
         # Plot training curves
         plot_multitask_losses(train_losses, NUM_EPOCHS)
+
+        # Close TensorBoard writer
+        writer.close()
+        print(f"TensorBoard logs saved. Run: tensorboard --logdir=./runs")
 
     cleanup()
 

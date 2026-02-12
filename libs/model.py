@@ -25,8 +25,8 @@ class Model(nn.Module):
         in_features = self.network.classifier[-1].in_features
         self.network.classifier[-1] = nn.Linear(in_features, num_classes)
 
-    def return_backbone(self):
-        return self.network.features, self.network.classifier[0].in_features
+    def get_backbone(self):
+        return self.network.features, self.network.classifier[1].in_features
 
     def forward(self, x):
         """
