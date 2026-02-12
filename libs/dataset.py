@@ -74,6 +74,7 @@ class MultiTaskDataset(Dataset):
             torch.tensor(labels[0], dtype=torch.long),  # env_label
             torch.tensor(labels[1], dtype=torch.long),  # obj_label
             torch.tensor(labels[2], dtype=torch.long),  # type_label
+            torch.tensor(class_idx),
         )
 
 

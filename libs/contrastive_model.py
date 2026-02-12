@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
-from torchvision.models import mobilenet_v2, MobileNet_V2_Weights
 from torchvision import transforms
+from torchvision.models import MobileNet_V2_Weights, mobilenet_v2
 
 
 class ContrastiveModel(nn.Module):
@@ -73,6 +73,9 @@ class ContrastiveModel(nn.Module):
         h = torch.flatten(h, 1)
         return h
 
+    def get_backbone(self):
+        return self.backbone, 1280
+
     def get_projector_features(self, x):
         """
         Get projector features (WITHOUT normalization) for downstream tasks.
@@ -108,22 +111,23 @@ class ContrastiveModel(nn.Module):
         Returns strong augmentation transforms for contrastive learning.
         These should be applied twice to get positive pairs.
         """
-        contrastive_transform = transforms.Compose([
-            transforms.RandomResizedCrop(224, scale=(0.2, 1.0)),
-            transforms.RandomHorizontalFlip(p=0.5),
-            transforms.RandomApply([
-                transforms.ColorJitter(0.4, 0.4, 0.4, 0.1)
-            ], p=0.8),
-            transforms.RandomGrayscale(p=0.2),
-            transforms.RandomApply([
-                transforms.GaussianBlur(kernel_size=23, sigma=(0.1, 2.0))
-            ], p=0.5),
-            transforms.ToTensor(),
-            transforms.Normalize(
-                mean=[0.485, 0.456, 0.406],
-                std=[0.229, 0.224, 0.225]
-            ),
-        ])
+        contrastive_transform = transforms.Compose(
+            [
+                transforms.RandomResizedCrop(224, scale=(0.2, 1.0)),
+                transforms.RandomHorizontalFlip(p=0.5),
+                transforms.RandomApply(
+                    [transforms.ColorJitter(0.4, 0.4, 0.4, 0.1)], p=0.8
+                ),
+                transforms.RandomGrayscale(p=0.2),
+                transforms.RandomApply(
+                    [transforms.GaussianBlur(kernel_size=23, sigma=(0.1, 2.0))], p=0.5
+                ),
+                transforms.ToTensor(),
+                transforms.Normalize(
+                    mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]
+                ),
+            ]
+        )
         return contrastive_transform
 
 
@@ -154,14 +158,17 @@ def create_contrastive_model(pretrained=False, projection_dim=128):
         ContrastiveMobileNetV2 model
     """
     return ContrastiveModel(
-        pretrained=pretrained,
-        num_proj_hidden=512,
-        out_dim=projection_dim
+        pretrained=pretrained, num_proj_hidden=512, out_dim=projection_dim
     )
 
 
-def create_downstream_model(contrastive_model, num_classes=100, freeze_backbone=True,
-                            freeze_projector=True, use_projector_features=True):
+def create_downstream_model(
+    contrastive_model,
+    num_classes=100,
+    freeze_backbone=True,
+    freeze_projector=True,
+    use_projector_features=True,
+):
     """
     Create a model for downstream classification from pretrained contrastive model.
 
@@ -191,8 +198,7 @@ def create_downstream_model(contrastive_model, num_classes=100, freeze_backbone=
         feature_dim = 1280  # Backbone features
 
     # Create classifier
-    classifier = LinearClassifier(
-        feature_dim=feature_dim, num_classes=num_classes)
+    classifier = LinearClassifier(feature_dim=feature_dim, num_classes=num_classes)
 
     class DownstreamModel(nn.Module):
         def __init__(self, backbone_model, classifier, use_projector):
@@ -214,7 +220,7 @@ def create_downstream_model(contrastive_model, num_classes=100, freeze_backbone=
     return DownstreamModel(contrastive_model, classifier, use_projector_features)
 
 
-def load_contrastive_model(checkpoint_path, device='cpu', pretrained_backbone=False):
+def load_contrastive_model(checkpoint_path, device="cpu", pretrained_backbone=False):
     """
     Loads a saved ContrastiveModel from a checkpoint.
 
