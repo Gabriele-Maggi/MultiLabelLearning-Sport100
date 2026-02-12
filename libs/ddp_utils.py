@@ -1,3 +1,4 @@
+import torch
 import torch.distributed as dist
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
@@ -7,6 +8,9 @@ def setup(rank, world_size):
     print(f"Rank {rank} setting up...")
     dist.init_process_group("nccl", rank=rank, world_size=world_size)
     print(f"Rank {rank} setup complete.")
+
+    torch.manual_seed(42)
+    torch.cuda.manual_seed(42)
 
 
 def cleanup():

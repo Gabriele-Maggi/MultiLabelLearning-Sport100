@@ -79,7 +79,7 @@ def train_model(rank, world_size):
 
     # 1. Hyperparameters
     BATCH_SIZE = 128
-    NUM_EPOCHS = 20
+    NUM_EPOCHS = 100
     LEARNING_RATE = 1e-3
     DATA_DIR = "exam_dataset"
     NUM_CLASSES = 100

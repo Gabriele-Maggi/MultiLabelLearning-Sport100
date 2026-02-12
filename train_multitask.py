@@ -18,11 +18,12 @@ from torchvision import datasets
 from tqdm import tqdm
 
 
-def validate_multitask(model, valid_loader, rank, device):
+def validate_multitask(model, loss_fn, valid_loader, rank, device):
     """
     Validation function for multi-task model with accurate metric aggregation across GPUs.
     """
     model.eval()
+    loss_fn.eval()
 
     # Initialize accumulators for each task
     sum_loss_total = 0.0
@@ -49,8 +50,8 @@ def validate_multitask(model, valid_loader, rank, device):
             # Forward pass
             env_logits, obj_logits, type_logits, fused_logits = model(images)
 
-            # Compute losses
-            total_loss, loss_dict = model.module.compute_loss(
+            # Compute losses - CHANGED: use loss_fn
+            total_loss, loss_dict = loss_fn(
                 env_logits,
                 obj_logits,
                 type_logits,
@@ -156,9 +157,8 @@ def train_multitask_model(rank, world_size):
     NUM_ENV_CLASSES = 5
     NUM_OBJ_CLASSES = 5
     NUM_TYPE_CLASSES = 2
-    NUM_FUSED_CLASSES = 100  # Original fused classes (env * obj * type)
-
-    PRETRAIN = True  # Load pretrained backbone
+    NUM_FUSED_CLASSES = 100
+    PRETRAIN = True
 
     # TensorBoard setup (only on rank 0)
     writer = None
@@ -187,10 +187,12 @@ def train_multitask_model(rank, world_size):
     transform = temp.get_training_transforms()
     val_transform = temp.get_validation_transforms()
 
+    loss_fn = MultiTaskUncertaintyLoss().cuda(rank)
+    loss_fn = DDP(loss_fn, device_ids=[rank])
+
     model = DDP(model, device_ids=[rank], find_unused_parameters=True)
 
-    # 3. Data Preparation with DistributedSampler
-    # Training dataset
+    # 3. Data Preparation
     base_train_dataset = datasets.ImageFolder(root=f"{DATA_DIR}/train")
     train_loader, train_sampler = create_ddp_loaders(
         MultiTaskDataset,
@@ -199,7 +201,6 @@ def train_multitask_model(rank, world_size):
         BATCH_SIZE,
     )
 
-    # Validation dataset
     base_val_dataset = datasets.ImageFolder(root=f"{DATA_DIR}/valid")
     val_loader, val_sampler = create_ddp_loaders(
         MultiTaskDataset,
@@ -209,18 +210,22 @@ def train_multitask_model(rank, world_size):
     )
 
     # 4. Optimizer and Scheduler
-    optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE)
+    optimizer = torch.optim.Adam(
+        list(model.parameters()) + list(loss_fn.parameters()), lr=LEARNING_RATE
+    )
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min")
 
     # Track metrics for plotting
     train_losses = {"total": [], "env": [], "obj": [], "type": [], "fused": []}
     val_losses = {"total": [], "env": [], "obj": [], "type": [], "fused": []}
     val_accuracies = {"env": [], "obj": [], "type": [], "fused": []}
+    learned_weights = {"w_env": [], "w_obj": [], "w_type": [], "w_fused": []}  # NEW
 
-    # 5. Training Loop
+    # Training loop
     for epoch in range(NUM_EPOCHS):
         train_sampler.set_epoch(epoch)
         model.train()
+        loss_fn.train()
 
         # Initialize progress bar only on rank 0
         if rank == 0:
@@ -235,16 +240,9 @@ def train_multitask_model(rank, world_size):
         epoch_losses = {"total": 0.0, "env": 0.0, "obj": 0.0, "type": 0.0, "fused": 0.0}
         num_batches = 0
 
-        importance_weights = {
-            "env": 1.0,
-            "obj": 1.0,
-            "type": 1.0,
-            "fused": weight_scheduler(epoch=epoch, total_epochs=NUM_EPOCHS),
-        }
-
         if rank == 0:
             print("===" * 20)
-            print(f"Epoch: {epoch}, Weights: {importance_weights}\n")
+            print(f"Epoch: {epoch + 1}/{NUM_EPOCHS}")
             print("===" * 20)
 
         for images, env_labels, obj_labels, type_labels, fused_labels in pbar:
@@ -261,7 +259,7 @@ def train_multitask_model(rank, world_size):
             env_logits, obj_logits, type_logits, fused_logits = model(images)
 
             # Compute loss
-            total_loss, loss_dict = model.module.compute_loss(
+            total_loss, loss_dict = loss_fn(
                 env_logits,
                 obj_logits,
                 type_logits,
@@ -270,7 +268,6 @@ def train_multitask_model(rank, world_size):
                 obj_labels,
                 type_labels,
                 fused_labels,
-                task_weights=importance_weights,
             )
 
             # Backward pass
@@ -278,8 +275,8 @@ def train_multitask_model(rank, world_size):
             optimizer.step()
 
             # Update metrics
-            for key, value in loss_dict.items():
-                epoch_losses[key] += value
+            for key in epoch_losses.keys():
+                epoch_losses[key] += loss_dict[key]
             num_batches += 1
 
             if rank == 0:
@@ -290,64 +287,88 @@ def train_multitask_model(rank, world_size):
                         "obj": f"{loss_dict['obj']:.4f}",
                         "type": f"{loss_dict['type']:.4f}",
                         "fused": f"{loss_dict['fused']:.4f}",
+                        "w_env": f"{loss_dict['w_env']:.3f}",
                     }
                 )
 
-        # Calculate average training losses
-        avg_train_losses = {key: val / num_batches for key, val in epoch_losses.items()}
+        # Calculate training epoch averages
+        avg_train_losses = {k: v / num_batches for k, v in epoch_losses.items()}
 
-        # Validation
-        avg_val_losses, accuracies = validate_multitask(model, val_loader, rank, rank)
+        # VALIDATION - Run validation each epoch
+        avg_val_losses, val_accs = validate_multitask(
+            model, loss_fn, val_loader, rank, rank
+        )
 
-        # Update scheduler
-        scheduler.step(avg_val_losses["total"])
+        # Get learned weights
+        with torch.no_grad():
+            epoch_weights = {
+                "w_env": (0.5 * torch.exp(-loss_fn.module.task_log_vars[0])).item(),
+                "w_obj": (0.5 * torch.exp(-loss_fn.module.task_log_vars[1])).item(),
+                "w_type": (0.5 * torch.exp(-loss_fn.module.task_log_vars[2])).item(),
+                "w_fused": (0.5 * torch.exp(-loss_fn.module.task_log_vars[3])).item(),
+            }
 
+        # Store metrics (only on rank 0)
         if rank == 0:
-            # Store metrics
-            for key, value in avg_train_losses.items():
-                train_losses[key].append(value)
-            for key, value in avg_val_losses.items():
-                val_losses[key].append(value)
-            for key, value in accuracies.items():
-                val_accuracies[key].append(value)
+            # Store training losses
+            for key in train_losses.keys():
+                train_losses[key].append(avg_train_losses[key])
 
-            # Log to TensorBoard
-            writer.add_scalar("Loss/Train/total", avg_train_losses["total"], epoch)
-            writer.add_scalar("Loss/Train/environment", avg_train_losses["env"], epoch)
-            writer.add_scalar("Loss/Train/object", avg_train_losses["obj"], epoch)
-            writer.add_scalar("Loss/Train/type", avg_train_losses["type"], epoch)
-            writer.add_scalar("Loss/Train/fused", avg_train_losses["fused"], epoch)
+            # Store validation losses and accuracies
+            for key in val_losses.keys():
+                val_losses[key].append(avg_val_losses[key])
+            for key in val_accuracies.keys():
+                val_accuracies[key].append(val_accs[key])
 
-            writer.add_scalar("Loss/Val/total", avg_val_losses["total"], epoch)
-            writer.add_scalar("Loss/Val/environment", avg_val_losses["env"], epoch)
-            writer.add_scalar("Loss/Val/object", avg_val_losses["obj"], epoch)
-            writer.add_scalar("Loss/Val/type", avg_val_losses["type"], epoch)
-            writer.add_scalar("Loss/Val/fused", avg_val_losses["fused"], epoch)
+            # Store learned weights
+            for key in learned_weights.keys():
+                learned_weights[key].append(epoch_weights[key])
 
-            writer.add_scalar("Accuracy/environment", accuracies["env"], epoch)
-            writer.add_scalar("Accuracy/object", accuracies["obj"], epoch)
-            writer.add_scalar("Accuracy/type", accuracies["type"], epoch)
-            writer.add_scalar("Accuracy/fused", accuracies["fused"], epoch)
+            # Print epoch summary
+            print(f"\n{'=' * 60}")
+            print(f"Epoch {epoch + 1}/{NUM_EPOCHS} Summary:")
+            print(f"{'=' * 60}")
+            print(f"Training Losses:   {avg_train_losses}")
+            print(f"Validation Losses: {avg_val_losses}")
+            print(f"Validation Accs:   {val_accs}")
+            print(f"Learned Weights:   {epoch_weights}")
+            print(f"{'=' * 60}\n")
 
-            writer.add_scalar("Learning_rate", optimizer.param_groups[0]["lr"], epoch)
+            # TensorBoard logging
+            if writer:
+                # Training losses
+                for key, value in avg_train_losses.items():
+                    writer.add_scalar(f"Loss/Train_{key}", value, epoch)
 
-            print(f"\nEpoch {epoch + 1}/{NUM_EPOCHS} Summary:")
-            print(f"  Train Loss: {avg_train_losses['total']:.4f}")
-            print(f"  Val Loss: {avg_val_losses['total']:.4f}")
-            print(
-                f"  Accuracies - Env: {accuracies['env']:.2f}% | Obj: {accuracies['obj']:.2f}% | Type: {accuracies['type']:.2f}% | Fused: {accuracies['fused']:.2f}%"
-            )
-            print(f"  LR: {optimizer.param_groups[0]['lr']:.6f}\n")
+                # Validation losses
+                for key, value in avg_val_losses.items():
+                    writer.add_scalar(f"Loss/Val_{key}", value, epoch)
+
+                # Validation accuracies
+                for key, value in val_accs.items():
+                    writer.add_scalar(f"Accuracy/Val_{key}", value, epoch)
+
+                # Learned weights
+                for key, value in epoch_weights.items():
+                    writer.add_scalar(f"Weights/{key}", value, epoch)
+
+        # Learning rate scheduler step
+        scheduler.step(avg_val_losses["total"])
 
     # 6. Save model and plot results (only on rank 0)
     if rank == 0:
         print("Saving model...")
         os.makedirs("./Models", exist_ok=True)
-        torch.save(model.module.state_dict(), "./Models/multitask_model.pth")
+        torch.save(model.module.state_dict(), "./Models/multitask_model_lw.pth")
+        torch.save(
+            loss_fn.module.state_dict(), "./Models/loss_fn_lw.pth"
+        )  # Save loss weights too
         print("Model saved successfully!")
 
         # Plot training curves
-        plot_multitask_metrics(train_losses, val_losses, val_accuracies, NUM_EPOCHS)
+        plot_multitask_metrics(
+            train_losses, val_losses, val_accuracies, learned_weights, NUM_EPOCHS
+        )
 
         # Close TensorBoard writer
         writer.close()

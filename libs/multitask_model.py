@@ -6,6 +6,61 @@ from libs.contrastive_model import *
 from libs.model import *
 
 
+class MultiTaskUncertaintyLoss(nn.Module):
+    def __init__(self):
+        super().__init__()
+        # Learnable uncertainty weights for 4 tasks
+        self.task_log_vars = nn.Parameter(torch.zeros(4))
+
+    def forward(
+        self,
+        env_logits,
+        obj_logits,
+        type_logits,
+        fused_logits,
+        env_labels,
+        obj_labels,
+        type_labels,
+        fused_labels,
+    ):
+        # Compute raw losses
+        loss_env = F.cross_entropy(env_logits, env_labels)
+        loss_obj = F.cross_entropy(obj_logits, obj_labels)
+        loss_type = F.cross_entropy(type_logits, type_labels)
+        loss_fused = torch.tensor(0.0, device=env_logits.device)
+        if fused_logits is not None and fused_labels is not None:
+            loss_fused = F.cross_entropy(fused_logits, fused_labels)
+
+        # Apply uncertainty weighting
+        precision_env = 0.5 * torch.exp(-self.task_log_vars[0])
+        weighted_env = precision_env * loss_env + 0.5 * self.task_log_vars[0]
+
+        precision_obj = 0.5 * torch.exp(-self.task_log_vars[1])
+        weighted_obj = precision_obj * loss_obj + 0.5 * self.task_log_vars[1]
+
+        precision_type = 0.5 * torch.exp(-self.task_log_vars[2])
+        weighted_type = precision_type * loss_type + 0.5 * self.task_log_vars[2]
+
+        precision_fused = 0.5 * torch.exp(-self.task_log_vars[3])
+        weighted_fused = precision_fused * loss_fused + 0.5 * self.task_log_vars[3]
+
+        total_loss = weighted_env + weighted_obj + weighted_type + weighted_fused
+
+        loss_dict = {
+            "total": total_loss.item(),
+            "env": loss_env.item(),
+            "obj": loss_obj.item(),
+            "type": loss_type.item(),
+            "fused": loss_fused.item(),
+            "w_env": precision_env.item(),
+            "w_obj": precision_obj.item(),
+            "w_type": precision_type.item(),
+            "w_fused": precision_fused.item(),
+        }
+
+        return total_loss, loss_dict
+
+
 class MultiTaskWithFusionModel(nn.Module):
     def __init__(
         self,
@@ -13,7 +68,7 @@ class MultiTaskWithFusionModel(nn.Module):
         num_env_classes: int = 5,
         num_obj_classes: int = 5,
         num_type_classes: int = 2,
-        num_fused_classes: int = 50,  # Your original fused class count
+        num_fused_classes: int = 50,
         shared_hidden_dim: int = 512,
         task_hidden_dim: int = 256,
         dropout: float = 0.3,
@@ -31,7 +86,6 @@ class MultiTaskWithFusionModel(nn.Module):
 
         self.backbone, backbone_output_dim = self.base_model.get_backbone()
 
-        # Shared representation layer
         self.shared_fc = nn.Sequential(
             nn.AdaptiveAvgPool2d(1),
             nn.Flatten(),
@@ -40,7 +94,6 @@ class MultiTaskWithFusionModel(nn.Module):
             nn.ReLU(),
         )
 
-        # Task-specific feature extractors (output intermediate representations)
         self.env_features = nn.Sequential(
             nn.Linear(shared_hidden_dim, task_hidden_dim),
             nn.ReLU(),
@@ -62,13 +115,13 @@ class MultiTaskWithFusionModel(nn.Module):
             nn.BatchNorm1d(task_hidden_dim // 2),
         )
 
-        # Task-specific classification heads
+        # REMOVED: self.task_log_vars
+
         self.env_classifier = nn.Linear(task_hidden_dim, num_env_classes)
         self.obj_classifier = nn.Linear(task_hidden_dim, num_obj_classes)
         self.type_classifier = nn.Linear(task_hidden_dim // 2, num_type_classes)
 
         if self.use_attention_fusion:
-            # Attention-based fusion mechanism
             self.fusion_attention = TaskAttentionFusion(
                 env_dim=task_hidden_dim,
                 obj_dim=task_hidden_dim,
@@ -77,9 +130,8 @@ class MultiTaskWithFusionModel(nn.Module):
                 num_heads=8,
             )
 
-            # Fusion classifier
             self.fusion_classifier = nn.Sequential(
-                nn.Linear(task_hidden_dim, task_hidden_dim),
+                nn.Linear(shared_hidden_dim, task_hidden_dim),
                 nn.ReLU(),
                 nn.Dropout(dropout),
                 nn.BatchNorm1d(task_hidden_dim),
@@ -93,83 +145,33 @@ class MultiTaskWithFusionModel(nn.Module):
         return self.base_model.get_validation_transforms()
 
     def forward(self, x, return_attention_weights=False):
-        # Shared feature extraction
         features = self.backbone(x)
         shared_repr = self.shared_fc(features)
 
-        # Task-specific feature extraction
         env_feat = self.env_features(shared_repr)
         obj_feat = self.obj_features(shared_repr)
         type_feat = self.type_features(shared_repr)
 
-        # Task-specific predictions
         env_logits = self.env_classifier(env_feat)
         obj_logits = self.obj_classifier(obj_feat)
         type_logits = self.type_classifier(type_feat)
 
-        # Fusion prediction
         fused_logits = None
         attention_weights = None
 
         if self.use_attention_fusion:
-            fused_repr, attention_weights = self.fusion_attention(
-                env_feat, obj_feat, type_feat
-            )
-            fused_logits = self.fusion_classifier(fused_repr)
+            fused_logits = self.fusion_classifier(shared_repr)
 
         if return_attention_weights:
-            return env_logits, obj_logits, type_logits, fused_logits, attention_weights
+            return (
+                env_logits,
+                obj_logits,
+                type_logits,
+                fused_logits,
+                attention_weights,
+            )
 
         return env_logits, obj_logits, type_logits, fused_logits
-
-    def compute_loss(
-        self,
-        env_logits: torch.Tensor,
-        obj_logits: torch.Tensor,
-        type_logits: torch.Tensor,
-        fused_logits: torch.Tensor,
-        env_labels: torch.Tensor,
-        obj_labels: torch.Tensor,
-        type_labels: torch.Tensor,
-        fused_labels: torch.Tensor,
-        task_weights=None,
-    ):
-        """
-        Compute multitask loss with fusion
-
-        Args:
-            task_weights: Optional dict with keys 'env', 'obj', 'type', 'fused'
-        """
-        if task_weights is None:
-            task_weights = {"env": 1.0, "obj": 1.0, "type": 1.0, "fused": 2.0}
-
-        # Individual task losses
-        loss_env = F.cross_entropy(env_logits, env_labels)
-        loss_obj = F.cross_entropy(obj_logits, obj_labels)
-        loss_type = F.cross_entropy(type_logits, type_labels)
-
-        # Fusion loss
-        loss_fused = torch.tensor(0.0, device=env_logits.device)
-        if fused_logits is not None and fused_labels is not None:
-            loss_fused = F.cross_entropy(fused_logits, fused_labels)
-
-        # Weighted total loss
-        total_loss = (
-            task_weights["env"] * loss_env
-            + task_weights["obj"] * loss_obj
-            + task_weights["type"] * loss_type
-            + task_weights["fused"] * loss_fused
-        )
-
-        loss_dict = {
-            "total": total_loss.item(),
-            "env": loss_env.item(),
-            "obj": loss_obj.item(),
-            "type": loss_type.item(),
-            "fused": loss_fused.item(),
-        }
-
-        return total_loss, loss_dict
 
 
 class TaskAttentionFusion(nn.Module):
