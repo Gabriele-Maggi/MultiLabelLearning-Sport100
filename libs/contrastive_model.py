@@ -161,6 +161,22 @@ def create_contrastive_model(pretrained=False, projection_dim=128):
         pretrained=pretrained, num_proj_hidden=512, out_dim=projection_dim
     )
 
+class DownstreamModel(nn.Module):
+    def __init__(self, backbone_model, classifier, use_projector):
+        super().__init__()
+        self.backbone_model = backbone_model
+        self.classifier = classifier
+        self.use_projector = use_projector
+
+    def forward(self, x):
+        # Get features from either projector or backbone
+        if self.use_projector:
+            features = self.backbone_model.get_projector_features(x)
+        else:
+            features = self.backbone_model.get_features(x)
+
+        # Classify
+        return self.classifier(features)
 
 def create_downstream_model(
     contrastive_model,
@@ -199,23 +215,6 @@ def create_downstream_model(
 
     # Create classifier
     classifier = LinearClassifier(feature_dim=feature_dim, num_classes=num_classes)
-
-    class DownstreamModel(nn.Module):
-        def __init__(self, backbone_model, classifier, use_projector):
-            super().__init__()
-            self.backbone_model = backbone_model
-            self.classifier = classifier
-            self.use_projector = use_projector
-
-        def forward(self, x):
-            # Get features from either projector or backbone
-            if self.use_projector:
-                features = self.backbone_model.get_projector_features(x)
-            else:
-                features = self.backbone_model.get_features(x)
-
-            # Classify
-            return self.classifier(features)
 
     return DownstreamModel(contrastive_model, classifier, use_projector_features)
 

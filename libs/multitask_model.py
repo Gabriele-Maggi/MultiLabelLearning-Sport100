@@ -115,7 +115,6 @@ class MultiTaskWithFusionModel(nn.Module):
             nn.BatchNorm1d(task_hidden_dim // 2),
         )
 
-        # REMOVED: self.task_log_vars
 
         self.env_classifier = nn.Linear(task_hidden_dim, num_env_classes)
         self.obj_classifier = nn.Linear(task_hidden_dim, num_obj_classes)
@@ -131,7 +130,7 @@ class MultiTaskWithFusionModel(nn.Module):
             )
 
             self.fusion_classifier = nn.Sequential(
-                nn.Linear(shared_hidden_dim, task_hidden_dim),
+                nn.Linear(task_hidden_dim, task_hidden_dim), # <-
                 nn.ReLU(),
                 nn.Dropout(dropout),
                 nn.BatchNorm1d(task_hidden_dim),
@@ -160,7 +159,11 @@ class MultiTaskWithFusionModel(nn.Module):
         attention_weights = None
 
         if self.use_attention_fusion:
-            fused_logits = self.fusion_classifier(shared_repr)
+            # Attention skipped
+            fused_repr, attention_weights = self.fusion_attention(  
+                 env_feat, obj_feat, type_feat
+            )
+            fused_logits = self.fusion_classifier(fused_repr)
 
         if return_attention_weights:
             return (

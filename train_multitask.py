@@ -153,6 +153,10 @@ def train_multitask_model(rank, world_size):
     DATA_DIR = "exam_dataset"
     MAPPING_FILE = "./Artifacts/mapping.json"
 
+    MODEL_PATH = "./Models/multitask_model_lw_attention.pth"
+    MODEL_PATH_F = "./Models/multitask_model_lw_attention_full.pth"
+    MODEL_WEIGHT = "./Models/loss_fn_lw.pth"
+
     # Task-specific settings
     NUM_ENV_CLASSES = 5
     NUM_OBJ_CLASSES = 5
@@ -357,11 +361,15 @@ def train_multitask_model(rank, world_size):
 
     # 6. Save model and plot results (only on rank 0)
     if rank == 0:
+
         print("Saving model...")
         os.makedirs("./Models", exist_ok=True)
-        torch.save(model.module.state_dict(), "./Models/multitask_model_lw.pth")
+        
+        torch.save(model.module.state_dict(),  MODEL_PATH)
+        torch.save(model.module,  MODEL_PATH_F)
+
         torch.save(
-            loss_fn.module.state_dict(), "./Models/loss_fn_lw.pth"
+            loss_fn.module.state_dict(), MODEL_WEIGHT
         )  # Save loss weights too
         print("Model saved successfully!")
 
