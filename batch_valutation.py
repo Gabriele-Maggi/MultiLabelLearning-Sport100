@@ -277,7 +277,7 @@ def print_multitask_metrics(results, model_name="Multi-Task Model"):
 def main():
     # Configuration
     DATA_DIR = "exam_dataset"
-    TEST_DIR = f"{DATA_DIR}/test_degradato"
+    TEST_DIR = f"{DATA_DIR}/test"
     MODELS_DIR = "Models"
     BATCH_SIZE = 128
     DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -292,7 +292,7 @@ def main():
     # 2. "contrastive" - Contrastive learning fine-tuned model
     # 3. "multitask" - Multi-task learning model
     
-    MODEL_TYPE = "baseline"  # Change this to evaluate different models
+    MODEL_TYPE = "multitask"  # Change this to evaluate different models
     
     # ========================================================================
     # MODEL LOADING
@@ -352,26 +352,12 @@ def main():
         NUM_TYPE_CLASSES = 2
         NUM_FUSED_CLASSES = 100
         
-        # Create model
-        model = MultiTaskWithFusionModel(
-            pretrained=False,
-            num_env_classes=NUM_ENV_CLASSES,
-            num_obj_classes=NUM_OBJ_CLASSES,
-            num_type_classes=NUM_TYPE_CLASSES,
-            num_fused_classes=NUM_FUSED_CLASSES,
-            shared_hidden_dim=512,
-            dropout=0.3,
-            
-            use_attention_fusion=True
-        ).to(DEVICE)
-        
         # Load trained weights
-        model.load_state_dict(torch.load(f"{MODELS_DIR}/multitask_model_lw.pth",
-                                        map_location=DEVICE))
-        
+        model = torch.load(f"{MODELS_DIR}/multitask_model_lw_best_full.pth", map_location=DEVICE, weights_only=False)
+        model.to(DEVICE)
+
         # Get transforms and dataset
-        temp_model = Model()
-        transform = temp_model.get_validation_transforms()
+        transform =  Model().get_validation_transforms()
         
         base_test_dataset = datasets.ImageFolder(root=TEST_DIR)
         test_dataset = MultiTaskDataset(base_test_dataset, transform)

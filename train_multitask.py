@@ -148,14 +148,21 @@ def train_multitask_model(rank, world_size):
 
     # 1. Hyperparameters
     BATCH_SIZE = 256
-    NUM_EPOCHS = 50
+    NUM_EPOCHS = 150
     LEARNING_RATE = 1e-3
     DATA_DIR = "exam_dataset"
     MAPPING_FILE = "./Artifacts/mapping.json"
 
-    MODEL_PATH = "./Models/multitask_model_lw_attention.pth"
-    MODEL_PATH_F = "./Models/multitask_model_lw_attention_full.pth"
+    MODEL_PATH = "./Models/multitask_model_lw.pth"
+    MODEL_PATH_F = "./Models/multitask_model_lw_full.pth"
     MODEL_WEIGHT = "./Models/loss_fn_lw.pth"
+
+    # NEW: Early Stopping Configuration
+    EARLY_STOPPING_PATIENCE = 10  # Stop if no improvement for this many epochs
+    EARLY_STOPPING_MIN_DELTA = 0.001  # Minimum change to qualify as improvement
+    BEST_MODEL_PATH = "./Models/multitask_model_lw_best.pth"
+    BEST_MODEL_PATH_F = "./Models/multitask_model_lw_best_full.pth"
+    BEST_LOSS_FN_PATH = "./Models/loss_fn_lw_best.pth"
 
     # Task-specific settings
     NUM_ENV_CLASSES = 5
@@ -223,7 +230,13 @@ def train_multitask_model(rank, world_size):
     train_losses = {"total": [], "env": [], "obj": [], "type": [], "fused": []}
     val_losses = {"total": [], "env": [], "obj": [], "type": [], "fused": []}
     val_accuracies = {"env": [], "obj": [], "type": [], "fused": []}
-    learned_weights = {"w_env": [], "w_obj": [], "w_type": [], "w_fused": []}  # NEW
+    learned_weights = {"w_env": [], "w_obj": [], "w_type": [], "w_fused": []}
+
+    # NEW: Early stopping and best model tracking
+    best_val_accuracy = 0.0  # Track best fused accuracy
+    best_val_loss = float('inf')  # Track best validation loss
+    epochs_no_improve = 0  # Counter for early stopping
+    early_stop = False  # Flag to break training loop
 
     # Training loop
     for epoch in range(NUM_EPOCHS):
@@ -312,8 +325,43 @@ def train_multitask_model(rank, world_size):
                 "w_fused": (0.5 * torch.exp(-loss_fn.module.task_log_vars[3])).item(),
             }
 
-        # Store metrics (only on rank 0)
+        # NEW: Early stopping and best model logic (rank 0 only)
         if rank == 0:
+            # Check if this is the best model based on fused accuracy
+            current_val_accuracy = val_accs["fused"]
+            current_val_loss = avg_val_losses["total"]
+            
+            is_best = False
+            if current_val_accuracy > best_val_accuracy + EARLY_STOPPING_MIN_DELTA:
+                # New best accuracy
+                best_val_accuracy = current_val_accuracy
+                best_val_loss = current_val_loss
+                epochs_no_improve = 0
+                is_best = True
+                
+                # Save best model
+                print(f"\n🌟 NEW BEST MODEL! Validation Accuracy: {best_val_accuracy:.2f}%")
+                print(f"   Saving best model to {BEST_MODEL_PATH}")
+                
+                os.makedirs("./Models", exist_ok=True)
+                torch.save(model.module.state_dict(), BEST_MODEL_PATH)
+                torch.save(model.module, BEST_MODEL_PATH_F)
+                torch.save(loss_fn.module.state_dict(), BEST_LOSS_FN_PATH)
+                
+                print(f"   ✓ Best model saved successfully!\n")
+            else:
+                # No improvement
+                epochs_no_improve += 1
+                print(f"\n⏳ No improvement for {epochs_no_improve}/{EARLY_STOPPING_PATIENCE} epochs")
+                print(f"   Current Val Acc: {current_val_accuracy:.2f}% | Best Val Acc: {best_val_accuracy:.2f}%\n")
+                
+                # Check if we should stop
+                if epochs_no_improve >= EARLY_STOPPING_PATIENCE:
+                    early_stop = True
+                    print(f"\n🛑 EARLY STOPPING triggered after {epoch + 1} epochs")
+                    print(f"   Best Validation Accuracy: {best_val_accuracy:.2f}%")
+                    print(f"   Best Validation Loss: {best_val_loss:.4f}\n")
+
             # Store training losses
             for key in train_losses.keys():
                 train_losses[key].append(avg_train_losses[key])
@@ -355,27 +403,54 @@ def train_multitask_model(rank, world_size):
                 # Learned weights
                 for key, value in epoch_weights.items():
                     writer.add_scalar(f"Weights/{key}", value, epoch)
+                
+                # NEW: Early stopping metrics
+                writer.add_scalar("EarlyStopping/BestValAccuracy", best_val_accuracy, epoch)
+                writer.add_scalar("EarlyStopping/EpochsNoImprove", epochs_no_improve, epoch)
+                writer.add_scalar("EarlyStopping/IsBest", 1.0 if is_best else 0.0, epoch)
+                writer.add_scalar("EarlyStopping/BestValLoss", best_val_loss, epoch)
 
         # Learning rate scheduler step
         scheduler.step(avg_val_losses["total"])
+        
+        # NEW: Broadcast early_stop flag to all processes
+        early_stop_tensor = torch.tensor([1.0 if early_stop else 0.0], dtype=torch.float32).to(rank)
+        dist.broadcast(early_stop_tensor, src=0)
+        
+        # Break if early stopping triggered
+        if early_stop_tensor.item() > 0.5:
+            if rank == 0:
+                print("\n" + "=" * 60)
+                print("Training stopped early!")
+                print(f"Best model saved at: {BEST_MODEL_PATH}")
+                print(f"Best Validation Accuracy: {best_val_accuracy:.2f}%")
+                print("=" * 60 + "\n")
+            break
 
     # 6. Save model and plot results (only on rank 0)
     if rank == 0:
 
-        print("Saving model...")
+        print("Saving final model...")
         os.makedirs("./Models", exist_ok=True)
         
-        torch.save(model.module.state_dict(),  MODEL_PATH)
-        torch.save(model.module,  MODEL_PATH_F)
-
-        torch.save(
-            loss_fn.module.state_dict(), MODEL_WEIGHT
-        )  # Save loss weights too
-        print("Model saved successfully!")
+        torch.save(model.module.state_dict(), MODEL_PATH)
+        torch.save(model.module, MODEL_PATH_F)
+        torch.save(loss_fn.module.state_dict(), MODEL_WEIGHT)
+        
+        print("Final model saved successfully!")
+        print(f"\n{'=' * 60}")
+        print("TRAINING SUMMARY:")
+        print(f"{'=' * 60}")
+        print(f"Total Epochs Completed: {epoch + 1}/{NUM_EPOCHS}")
+        print(f"Best Validation Accuracy: {best_val_accuracy:.2f}%")
+        print(f"Best Validation Loss: {best_val_loss:.4f}")
+        print(f"Best model saved at: {BEST_MODEL_PATH}")
+        print(f"Final model saved at: {MODEL_PATH}")
+        print(f"{'=' * 60}\n")
 
         # Plot training curves
         plot_multitask_metrics(
-            train_losses, val_losses, val_accuracies, learned_weights, NUM_EPOCHS
+            train_losses, val_losses, val_accuracies, learned_weights, epoch + 1
         )
 
         # Close TensorBoard writer
@@ -385,7 +460,7 @@ def train_multitask_model(rank, world_size):
     cleanup()
 
 
-def plot_multitask_metrics(train_losses, val_losses, val_accuracies, num_epochs):
+def plot_multitask_metrics(train_losses, val_losses, val_accuracies, learned_weights, num_epochs):
     """Plot training/validation losses and accuracies for all tasks"""
     epochs = range(1, num_epochs + 1)
 
