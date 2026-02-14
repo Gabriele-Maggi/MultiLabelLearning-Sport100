@@ -24,9 +24,12 @@ def create_ddp_loaders(
     batch_size,
     num_workers=8,
     pin_memory=True,
+    validation=None
 ):
-
-    ds = dataset_wrapper_class(base_dataset, transform)
+    if validation is not None:
+        ds = dataset_wrapper_class(base_dataset, transform, validation=True)
+    else:  
+        ds = dataset_wrapper_class(base_dataset, transform)
 
     sampler = DistributedSampler(ds, shuffle=True)
 

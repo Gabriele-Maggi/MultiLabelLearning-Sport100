@@ -218,6 +218,7 @@ def train_multitask_model(rank, world_size):
         base_val_dataset,
         val_transform,
         BATCH_SIZE,
+        validation=True
     )
 
     # 4. Optimizer and Scheduler

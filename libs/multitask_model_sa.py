@@ -8,7 +8,7 @@ from libs.model import *
 
 class SegmentationClassificationLoss(nn.Module):
     """Combined loss for segmentation and classification tasks"""
-    def __init__(self, num_classes_seg, num_classes_clf):
+    def __init__(self, num_classes_seg=19, num_classes_clf=100):
         super().__init__()
         self.num_classes_seg = num_classes_seg
         self.num_classes_clf = num_classes_clf
@@ -89,7 +89,7 @@ class DecoderBlock(nn.Module):
 
 class SegmentationHead(nn.Module):
     """Segmentation decoder network"""
-    def __init__(self, backbone_channels, num_classes, decoder_channels=[256, 128, 64, 32]):
+    def __init__(self, backbone_channels, num_classes, decoder_channels=[256, 128, 128, 64, 64, 32]):
         super().__init__()
         
         # Initial projection from backbone features
@@ -166,7 +166,7 @@ class ClassificationHead(nn.Module):
         return self.classifier(x)
 
 
-class SegmentationClassificationModel(nn.Module):
+class MultiTask_Seg_Class(nn.Module):
     """
     Multi-task model with both segmentation and classification heads
     """
@@ -237,8 +237,8 @@ class SegmentationClassificationModel(nn.Module):
         spatial_features = self.backbone(x)  # (B, C, H', W')
         
         # Segmentation branch (uses spatial features)
-        seg_logits = self.segmentation_head(spatial_features)
-        
+        seg_logits_56 = self.segmentation_head(spatial_features)
+        seg_logits = F.interpolate(seg_logits_56, size=(224, 224), mode='bilinear', align_corners=False)
         # Classification branch (uses global pooled features)
         global_features = self.shared_fc(spatial_features)  # (B, shared_hidden_dim)
         clf_logits = self.classification_head(global_features)
