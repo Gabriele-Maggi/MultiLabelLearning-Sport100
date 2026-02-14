@@ -73,11 +73,21 @@ def collect_all_results(
     models_config = [
         {
             "name": "Baseline",
+            "path": f"{models_dir}/mobilenet_v2_ddp_best_full.pth",
+            "is_multitask": False,
+        },
+        {
+            "name": "SSL",
             "path": f"{models_dir}/mobilenet_v2_cont_ddp_best_full.pth",
             "is_multitask": False,
         },
         {
-            "name": "Multi-Task",
+            "name": "Multi-Task 1",
+            "path": f"{models_dir}/multitask_model_lw_best_full.pth",
+            "is_multitask": True,
+        },
+        {
+            "name": "Multi-Task 2",
             "path": f"{models_dir}/multitask_model_lw_best_full.pth",
             "is_multitask": True,
         },
@@ -175,61 +185,6 @@ def plot_comparison_results(results, save_dir):
     plt.rcParams["font.weight"] = "normal"
 
     colors_models = ["#2ecc71", "#3498db", "#e74c3c", "#f39c12", "#9b59b6"]
-
-    # 1. Grouped bar plot for Clean vs Degraded
-    fig, ax = plt.subplots(figsize=(12, 7))
-
-    test_types = ["Clean Test", "Degraded Test"]
-    x = np.arange(len(test_types))
-    width = 0.35
-
-    for idx, model_name in enumerate(results["models"]):
-        accuracies = [results["clean_accuracy"][idx], results["degraded_accuracy"][idx]]
-        offset = width * idx
-        bars = ax.bar(
-            x + offset,
-            accuracies,
-            width,
-            label=model_name,
-            color=colors_models[idx],
-            alpha=0.8,
-            edgecolor="black",
-            linewidth=1.5,
-        )
-
-        # Add value labels
-        for bar in bars:
-            height = bar.get_height()
-            ax.text(
-                bar.get_x() + bar.get_width() / 2.0,
-                height,
-                f"{height:.2f}%",
-                ha="center",
-                va="bottom",
-                fontsize=11,
-                fontweight="bold",
-            )
-
-    ax.set_xlabel("Test Set Type", fontsize=14, fontweight="bold")
-    ax.set_ylabel("Accuracy (%)", fontsize=14, fontweight="bold")
-    ax.set_title(
-        "Model Performance: Clean vs Degraded Test Sets",
-        fontsize=16,
-        fontweight="bold",
-        pad=20,
-    )
-    ax.set_xticks(x + width * (len(results["models"]) - 1) / 2)
-    ax.set_xticklabels(test_types, fontsize=13)
-    ax.legend(loc="upper right", fontsize=12, framealpha=0.9)
-    ax.set_ylim([0, 105])
-    ax.grid(axis="y", alpha=0.3)
-
-    plt.tight_layout()
-    plt.savefig(
-        f"{save_dir}/comparison_clean_vs_degraded.png", dpi=300, bbox_inches="tight"
-    )
-    plt.close()
-    print(f"Saved: {save_dir}/comparison_clean_vs_degraded.png")
 
     # 2. Side-by-side comparison
     fig, axes = plt.subplots(1, 2, figsize=(14, 6))
