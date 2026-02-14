@@ -73,11 +73,6 @@ def collect_all_results(
     models_config = [
         {
             "name": "Baseline",
-            "path": f"{models_dir}/mobilenet_v2_ddp_best_full.pth",
-            "is_multitask": False,
-        },
-        {
-            "name": "SSL",
             "path": f"{models_dir}/mobilenet_v2_cont_ddp_best_full.pth",
             "is_multitask": False,
         },
@@ -88,7 +83,7 @@ def collect_all_results(
         },
         {
             "name": "Multi-Task 2",
-            "path": f"{models_dir}/multitask_model_lw_best_full.pth",
+            "path": f"{models_dir}/Models/multitask_model_lw_attention_best_full.pth",
             "is_multitask": True,
         },
     ]
@@ -367,6 +362,7 @@ def main():
     TEST_DIR = f"{DATA_DIR}/test"
     TEST_DEGRADATO_DIR = f"{DATA_DIR}/test_degradato"
     MODELS_DIR = "Models"
+    SAVE_DIR = "Visualization"
     BATCH_SIZE = 128
     DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -392,7 +388,7 @@ def main():
         print(f"\n{'=' * 70}")
         print("Generating visualizations...")
         print(f"{'=' * 70}")
-        plot_comparison_results(results, MODELS_DIR)
+        plot_comparison_results(results, SAVE_DIR)
         print(f"\nAll visualizations saved to: {MODELS_DIR}/")
     else:
         print("\nNo models were successfully evaluated.")

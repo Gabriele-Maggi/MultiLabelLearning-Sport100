@@ -80,8 +80,8 @@ class DecoderBlock(nn.Module):
         x = self.upsample(x)
         if skip is not None:
             # Match sizes if needed
-            if x.shape[2:] != skip.shape[2:]:
-                x = F.interpolate(x, size=skip.shape[2:], mode='bilinear', align_corners=False)
+            # if x.shape[2:] != skip.shape[2:]:
+            #    x = F.interpolate(x, size=skip.shape[2:], mode='bilinear', align_corners=False)
             x = torch.cat([x, skip], dim=1)
         x = self.conv(x)
         return x
@@ -89,8 +89,13 @@ class DecoderBlock(nn.Module):
 
 class SegmentationHead(nn.Module):
     """Segmentation decoder network"""
-    def __init__(self, backbone_channels, num_classes, decoder_channels=[256, 128, 128, 64, 64, 32]):
+    def __init__(self, backbone_channels, num_classes, decoder_channels=[256, 128, 64, 32], skip_channels=None):
         super().__init__()
+        
+        # skip_channels: list of channels from backbone skip connections (low to high resolution)
+        # e.g., [96, 32, 24, 16] for MobileNetV2
+        if skip_channels is None:
+            skip_channels = [0] * (len(decoder_channels) - 1)
         
         # Initial projection from backbone features
         self.input_proj = nn.Sequential(
@@ -99,11 +104,13 @@ class SegmentationHead(nn.Module):
             nn.ReLU(inplace=True),
         )
         
-        # Decoder blocks with progressive upsampling
+        # Decoder blocks with progressive upsampling and skip connections
         self.decoder_blocks = nn.ModuleList()
         for i in range(len(decoder_channels) - 1):
+            # Skip connections in reverse order (from deep to shallow)
+            skip_ch = skip_channels[i] if i < len(skip_channels) else 0
             self.decoder_blocks.append(
-                DecoderBlock(decoder_channels[i], decoder_channels[i + 1])
+                DecoderBlock(decoder_channels[i], decoder_channels[i + 1], skip_channels=skip_ch)
             )
         
         # Final segmentation head
@@ -114,18 +121,23 @@ class SegmentationHead(nn.Module):
             nn.Conv2d(decoder_channels[-1], num_classes, 1)
         )
 
-    def forward(self, features):
+    def forward(self, features, skip_features=None):
         """
         Args:
             features: (B, C, H, W) - backbone features
+            skip_features: list of (B, C_i, H_i, W_i) - skip connection features
         Returns:
             seg_logits: (B, num_classes, H_out, W_out) - segmentation logits
         """
         x = self.input_proj(features)
         
-        # Apply decoder blocks
-        for decoder in self.decoder_blocks:
-            x = decoder(x)
+        # Apply decoder blocks with skip connections
+        if skip_features is None:
+            skip_features = [None] * len(self.decoder_blocks)
+        
+        for i, decoder in enumerate(self.decoder_blocks):
+            skip = skip_features[i] if i < len(skip_features) else None
+            x = decoder(x, skip)
         
         # Final segmentation prediction
         seg_logits = self.segmentation_head(x)
@@ -173,8 +185,8 @@ class MultiTask_Seg_Class(nn.Module):
     def __init__(
         self,
         pretrained: bool = True,
-        num_seg_classes: int = 21,  # e.g., Pascal VOC has 21 classes
-        num_clf_classes: int = 10,  # Classification task classes
+        num_seg_classes: int = 21,  
+        num_clf_classes: int = 10,  
         shared_hidden_dim: int = 512,
         classification_hidden_dim: int = 256,
         decoder_channels: list = [256, 128, 64, 32],
@@ -191,6 +203,12 @@ class MultiTask_Seg_Class(nn.Module):
             self.base_model = Model()
 
         self.backbone, backbone_output_dim = self.base_model.get_backbone()
+        
+        # Skip connection channels from your actual model (decoder goes 7x7->14x14->28x28->56x56)
+        # Layer 2-14: 96 channels at 14x14
+        # Layer 2-7: 32 channels at 28x28  
+        # Layer 2-4: 24 channels at 56x56
+        self.skip_channels = [96, 32, 24]
 
         # Shared feature processing for classification
         self.shared_fc = nn.Sequential(
@@ -201,11 +219,12 @@ class MultiTask_Seg_Class(nn.Module):
             nn.ReLU(),
         )
 
-        # Segmentation head (works on spatial features)
+        # Segmentation head (works on spatial features) with skip connections
         self.segmentation_head = SegmentationHead(
             backbone_channels=backbone_output_dim,
             num_classes=num_seg_classes,
             decoder_channels=decoder_channels,
+            skip_channels=self.skip_channels,
         )
 
         # Classification head (works on global features)
@@ -215,6 +234,27 @@ class MultiTask_Seg_Class(nn.Module):
             hidden_dim=classification_hidden_dim,
             dropout=dropout,
         )
+        
+        # Hook to extract intermediate features
+        self.skip_features = []
+        self._register_hooks()
+
+    def _register_hooks(self):
+        """Register forward hooks to extract skip connection features from MobileNetV2"""
+        # Based on your model structure:
+        # Index 3: layer 2-4 (24 channels, 56x56)
+        # Index 6: layer 2-7 (32 channels, 28x28)
+        # Index 13: layer 2-14 (96 channels, 14x14)
+        skip_indices = [3, 6, 13]
+        
+        def make_hook(idx):
+            def hook(module, input, output):
+                self.skip_features.append(output)
+            return hook
+        
+        for idx in skip_indices:
+            if idx < len(self.backbone):
+                self.backbone[idx].register_forward_hook(make_hook(idx))
 
     def get_training_transforms(self):
         return self.base_model.get_training_transforms()
@@ -233,12 +273,19 @@ class MultiTask_Seg_Class(nn.Module):
             clf_logits: (B, num_clf_classes) - classification predictions
             features: (optional) intermediate features dict
         """
-        # Extract spatial features from backbone
+        # Clear previous skip features
+        self.skip_features = []
+        
+        # Extract spatial features from backbone (hooks will capture skip features)
         spatial_features = self.backbone(x)  # (B, C, H', W')
         
-        # Segmentation branch (uses spatial features)
-        seg_logits_56 = self.segmentation_head(spatial_features)
+        # Reverse skip features (from low-res to high-res for decoder)
+        skip_feats = list(reversed(self.skip_features))
+        
+        # Segmentation branch (uses spatial features + skip connections)
+        seg_logits_56 = self.segmentation_head(spatial_features, skip_feats)
         seg_logits = F.interpolate(seg_logits_56, size=(224, 224), mode='bilinear', align_corners=False)
+        
         # Classification branch (uses global pooled features)
         global_features = self.shared_fc(spatial_features)  # (B, shared_hidden_dim)
         clf_logits = self.classification_head(global_features)
@@ -247,8 +294,8 @@ class MultiTask_Seg_Class(nn.Module):
             features = {
                 'spatial_features': spatial_features,
                 'global_features': global_features,
+                'skip_features': skip_feats,
             }
             return seg_logits, clf_logits, features
         
         return seg_logits, clf_logits
-

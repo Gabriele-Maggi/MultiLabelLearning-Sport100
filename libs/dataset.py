@@ -13,6 +13,7 @@ from torchvision import datasets, transforms
 from torchvision.transforms import v2
 
 
+
 class DownstreamDataset(Dataset):
     def __len__(self):
         return len(self.base_dataset)
@@ -136,15 +137,22 @@ class SegmentationDataset(Dataset):
         
         # 2. Construct path and load mask
         rel_path = os.path.relpath(img_path, self.base_dataset.root)
-        seg_path = os.path.join(self.seg_maps_root, rel_path)
         
+        rel_path_no_ext, _ = os.path.splitext(rel_path)
+        seg_rel_path = rel_path_no_ext + ".png"
+
+        seg_path = os.path.join(self.seg_maps_root, seg_rel_path)
+        
+        # print("aaaaaaaaa", seg_path)
         if os.path.exists(seg_path):
             # Open as 'P' (Palette) or 'L' (Grayscale) to keep raw integer indices
-            mask_pil = Image.open(seg_path).convert('L')
+            # print(Image.open(seg_path).size)
+            mask_pil = Image.open(seg_path) # .convert('L')
         else:
+            print("NO IMAGE FOUND", seg_path)
             # Fallback to a zero mask if file is missing
-            mask_pil = Image.new('L', img.size, color=0)
-
+            mask_pil = Image.new('L', img.size)
+    
         # 3. Synchronized Resizing
         # If your transform resizes the image, you MUST resize the mask too.
         # IMPORTANT: Use NEAREST neighbor interpolation for masks to keep integer IDs.
@@ -156,5 +164,7 @@ class SegmentationDataset(Dataset):
         # 4. Convert mask to LongTensor
         # Ensure we don't divide by 255! We want the raw 0, 1, 2... values.
         seg_mask = torch.from_numpy(np.array(mask_pil, dtype=np.int64))
+        
+       
         
         return img, seg_mask, torch.tensor(class_idx, dtype=torch.long)

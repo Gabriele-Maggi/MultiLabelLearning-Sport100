@@ -17,6 +17,7 @@ from torchinfo import summary
 from torchvision import datasets
 from tqdm import tqdm
 
+
 def validate_seg_class(model, loss_fn, valid_loader, rank, device, seg_class, debug=False):
     """
     Validation function for segmentation + classification model with accurate metrics.
@@ -96,7 +97,7 @@ def validate_seg_class(model, loss_fn, valid_loader, rank, device, seg_class, de
             total_pixels = seg_labels.numel()
             sum_seg_correct_pixels += correct_pixels
             sum_seg_total_pixels += total_pixels
-            
+
             # Calculate IoU per class (CORRECTED VERSION)
             for cls in range(seg_class):
                 # Masks for current class
@@ -125,11 +126,13 @@ def validate_seg_class(model, loss_fn, valid_loader, rank, device, seg_class, de
                 print(f"Unique predicted classes: {all_pred_classes}")
                 print(f"Unique true classes: {all_true_classes}")
                 print(f"\nPrediction distribution:")
-                pred_dist = torch.bincount(seg_preds.flatten(), minlength=seg_class)
+                pred_dist = torch.bincount(seg_preds.flatten().long(), minlength=seg_class)
                 for cls in range(min(10, seg_class)):  # Show first 10 classes
                     print(f"  Class {cls}: {pred_dist[cls].item()} pixels ({100*pred_dist[cls].item()/seg_preds.numel():.2f}%)")
+                
                 print(f"\nLabel distribution:")
-                label_dist = torch.bincount(seg_labels.flatten(), minlength=seg_class)
+                label_dist = torch.bincount(seg_labels.flatten().long(), minlength=seg_class)
+
                 for cls in range(min(10, seg_class)):
                     print(f"  Class {cls}: {label_dist[cls].item()} pixels ({100*label_dist[cls].item()/seg_labels.numel():.2f}%)")
                 print(f"{'='*60}\n")
@@ -280,7 +283,7 @@ def train_seg_class_model(rank, world_size):
     BEST_LOSS_FN_PATH = "./Models/seg_class_loss_fn_best.pth"
 
     # Task-specific settings
-    NUM_SEG_CLASSES = 19  # e.g., Pascal VOC
+    NUM_SEG_CLASSES = 20  # e.g., Pascal VOC
     NUM_CLF_CLASSES = 100  # Update based on your classification task
     PRETRAIN = True
 
@@ -325,7 +328,7 @@ def train_seg_class_model(rank, world_size):
     train_loader, train_sampler = create_ddp_loaders(
         SegmentationDataset, 
         base_train_dataset,
-        transform,
+        val_transform,
         BATCH_SIZE,
     )
 
@@ -454,9 +457,13 @@ def train_seg_class_model(rank, world_size):
                 print(f"   Saving best model to {BEST_MODEL_PATH}")
                 
                 os.makedirs("./Models", exist_ok=True)
-                torch.save(model.module.state_dict(), BEST_MODEL_PATH)
-                torch.save(model.module, BEST_MODEL_PATH_F)
-                torch.save(loss_fn.module.state_dict(), BEST_LOSS_FN_PATH)
+                
+                _model = model.module if hasattr(model, 'module') else model
+                _loss = loss_fn.module if hasattr(loss_fn, 'module') else loss_fn
+
+                torch.save(_model.state_dict(), BEST_MODEL_PATH)
+                # torch.save(_model, BEST_MODEL_PATH_F)
+                torch.save(_loss.state_dict(), BEST_LOSS_FN_PATH)
                 
                 print(f"   ✓ Best model saved successfully!\n")
             else:
@@ -539,14 +546,6 @@ def train_seg_class_model(rank, world_size):
 
     # 6. Save final model and plot results (only on rank 0)
     if rank == 0:
-        print("Saving final model...")
-        os.makedirs("./Models", exist_ok=True)
-        
-        torch.save(model.module.state_dict(), MODEL_PATH)
-        torch.save(model.module, MODEL_PATH_F)
-        torch.save(loss_fn.module.state_dict(), LOSS_FN_PATH)
-        
-        print("Final model saved successfully!")
         print(f"\n{'=' * 60}")
         print("TRAINING SUMMARY:")
         print(f"{'=' * 60}")
