@@ -86,7 +86,7 @@ def train_model(rank, world_size, args):
     DATA_DIR = "exam_dataset"
     NUM_CLASSES = 100
     PRETRAIN = False
-    
+    MODEL_TYPE = "moco"
     # ========== Early Stopping Configuration ==========
     EARLY_STOPPING_PATIENCE = 10  # Stop if no improvement for 10 epochs
     best_val_acc = 0.0
@@ -161,6 +161,8 @@ def train_model(rank, world_size, args):
         sampler=valid_sampler,
         num_workers=4,
         pin_memory=True,
+        persistent_workers=True,
+        prefetch_factor=2,
     )
 
     criterion = nn.CrossEntropyLoss().to(rank)

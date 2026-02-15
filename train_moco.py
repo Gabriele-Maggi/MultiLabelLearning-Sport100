@@ -12,6 +12,8 @@ from torch.utils.data.distributed import DistributedSampler
 from torchinfo import summary
 from torchvision import datasets
 from tqdm import tqdm
+
+
 def train_model(rank, world_size):
     setup(rank, world_size)
     if rank==0:
