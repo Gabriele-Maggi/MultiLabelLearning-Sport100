@@ -86,7 +86,7 @@ def train_model(rank, world_size, args):
     DATA_DIR = "exam_dataset"
     NUM_CLASSES = 100
     PRETRAIN = False
-    MODEL_TYPE = "moco"
+    MODEL_TYPE = "moco_long_"
     # ========== Early Stopping Configuration ==========
     EARLY_STOPPING_PATIENCE = 10  # Stop if no improvement for 10 epochs
     best_val_acc = 0.0
@@ -106,13 +106,14 @@ def train_model(rank, world_size, args):
     # 2. Model Setup
     model = Model(num_classes=NUM_CLASSES, pretrained=PRETRAIN).to(rank)
 
-    moco_model = load_moco_model("./Models/mobilenet_v2_moco_pretrain.pth")
+    
+    moco_model = load_moco_model("./Models/moco_best_model.pth")
     model = create_downstream_moco_model(
         moco_model,
     ).to(rank)
-    
-
     """
+
+    
     con_model = load_contrastive_model("./Models/mobilenet_v2_ssl_pretrain.pth")
     model = create_downstream_model(
         con_model,
@@ -301,7 +302,7 @@ def train_model(rank, world_size, args):
                 
                 # Save the best model
                 model_to_save = model.module if hasattr(model, 'module') else model
-                torch.save(model_to_save.state_dict(), "./Models/mobilenet_v2_{MODEL_TYPE}.pth")
+                torch.save(model_to_save.state_dict(), f"./Models/mobilenet_v2_{MODEL_TYPE}.pth")
                 torch.save(model_to_save, f"./Models/mobilenet_v2_{MODEL_TYPE}_full.pth")
                 
                 # ========== UPDATED: Save checkpoint with complete training state ==========
