@@ -1,8 +1,10 @@
 .env/
 exam_dataset/
 Models/
-
+runs/
 
 
 .DS_Store
 __pycache__
+
+*.pt

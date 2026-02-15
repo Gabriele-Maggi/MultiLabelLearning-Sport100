@@ -1,5 +1,9 @@
 import os
 
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
+
+
+import argparse
 import matplotlib.pyplot as plt
 import torch
 import torch.distributed as dist
@@ -10,6 +14,7 @@ from libs import *
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.data import DataLoader
 from torch.utils.data.distributed import DistributedSampler
+from torch.utils.tensorboard import SummaryWriter
 from torchinfo import summary
 from torchvision import datasets, models
 from tqdm import tqdm
@@ -70,16 +75,32 @@ def validate(model, valid_loader, criterion, rank, device):
     return avg_loss, accuracy
 
 
-def train_model(rank, world_size):
+def train_model(rank, world_size, args):
     setup(rank, world_size)
 
     # 1. Hyperparameters
     BATCH_SIZE = 128
-    NUM_EPOCHS = 20
+    NUM_EPOCHS = 150
     LEARNING_RATE = 1e-3
     DATA_DIR = "exam_dataset"
     NUM_CLASSES = 100
     PRETRAIN = False
+    
+    # ========== Early Stopping Configuration ==========
+    EARLY_STOPPING_PATIENCE = 10  # Stop if no improvement for 10 epochs
+    best_val_acc = 0.0
+    best_val_loss = float('inf')
+    patience_counter = 0
+    start_epoch = 0
+    # =======================================================
+
+    # TensorBoard setup (only on rank 0)
+    writer = None
+    if rank == 0:
+        log_dir = "./runs/mobilenet_v2_cont_ddp"
+        os.makedirs(log_dir, exist_ok=True)
+        writer = SummaryWriter(log_dir=log_dir)
+        print(f"TensorBoard logs will be saved to: {log_dir}")
 
     # 2. Model Setup
     model_base = Model(num_classes=NUM_CLASSES, pretrained=PRETRAIN).to(rank)
@@ -98,7 +119,7 @@ def train_model(rank, world_size):
         summary(model, (1, 3, 224, 224))
 
     model = DDP(model, device_ids=[rank])
-    # transform = model.module.get_preprocessing()
+    
     # 3. Data Preparation with DistributedSampler
     train_dataset = datasets.ImageFolder(
         root=f"{DATA_DIR}/train", transform=model_base.get_training_transforms()
@@ -141,8 +162,56 @@ def train_model(rank, world_size):
     val_losses = []
     val_accuracies = []
 
+    # ========== NEW: Resume from Checkpoint ==========
+    if args.resume:
+        checkpoint_path = args.checkpoint_path
+        if os.path.isfile(checkpoint_path):
+            if rank == 0:
+                print(f"\n{'='*60}")
+                print(f"📂 Loading checkpoint from: {checkpoint_path}")
+                print(f"{'='*60}\n")
+            
+            # Load checkpoint
+            checkpoint = torch.load(checkpoint_path, map_location=f'cuda:{rank}')
+            
+            # Load model state
+            model_to_load = model.module if hasattr(model, 'module') else model
+            model_to_load.load_state_dict(checkpoint['model_state_dict'])
+            
+            # Load optimizer state
+            optimizer.load_state_dict(checkpoint['optimizer_state_dict'])
+            
+            # Load training state
+            start_epoch = checkpoint['epoch']
+            best_val_acc = checkpoint.get('best_val_acc', 0.0)
+            best_val_loss = checkpoint.get('best_val_loss', float('inf'))
+            patience_counter = checkpoint.get('patience_counter', 0)
+            
+            # Load metrics history if available
+            train_losses = checkpoint.get('train_losses', [])
+            val_losses = checkpoint.get('val_losses', [])
+            val_accuracies = checkpoint.get('val_accuracies', [])
+            
+            # Load scheduler state if available
+            if 'scheduler_state_dict' in checkpoint:
+                scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
+            
+            if rank == 0:
+                print(f"✅ Checkpoint loaded successfully!")
+                print(f"   Resuming from epoch: {start_epoch}")
+                print(f"   Best validation accuracy: {best_val_acc:.2f}%")
+                print(f"   Best validation loss: {best_val_loss:.4f}")
+                print(f"   Patience counter: {patience_counter}/{EARLY_STOPPING_PATIENCE}")
+                print(f"   Current learning rate: {optimizer.param_groups[0]['lr']}")
+                print(f"{'='*60}\n")
+        else:
+            if rank == 0:
+                print(f"⚠️  Checkpoint file not found: {checkpoint_path}")
+                print(f"Starting training from scratch...\n")
+    # =================================================
+
     # 4. Training Loop
-    for epoch in range(NUM_EPOCHS):
+    for epoch in range(start_epoch, NUM_EPOCHS):
         train_sampler.set_epoch(epoch)
         model.train()
 
@@ -189,23 +258,147 @@ def train_model(rank, world_size):
             val_losses.append(val_loss)
             val_accuracies.append(val_acc)
 
+            # Log to TensorBoard
+            writer.add_scalar("Loss/train", avg_train_loss, epoch)
+            writer.add_scalar("Loss/validation", val_loss, epoch)
+            writer.add_scalar("Accuracy/validation", val_acc, epoch)
+            writer.add_scalar("Learning_rate", optimizer.param_groups[0]["lr"], epoch)
+            
+            # Log best metrics to TensorBoard
+            writer.add_scalar("Best/validation_accuracy", best_val_acc, epoch)
+            writer.add_scalar("Best/validation_loss", best_val_loss, epoch)
+
             print(
                 f"Epoch {epoch + 1}/{NUM_EPOCHS} - "
                 f"Train Loss: {avg_train_loss:.4f} - "
                 f"Val Loss: {val_loss:.4f} - "
                 f"Val Acc: {val_acc:.2f}%"
             )
+            
+            # Check for best model and save
+            if val_acc > best_val_acc:
+                best_val_acc = val_acc
+                best_val_loss = val_loss
+                patience_counter = 0
+                
+                print(f"🎯 New best validation accuracy: {best_val_acc:.2f}%")
+                print("💾 Saving best model...")
+                
+                # Create Models directory if it doesn't exist
+                os.makedirs("./Models", exist_ok=True)
+                
+                # Save the best model
+                model_to_save = model.module if hasattr(model, 'module') else model
+                torch.save(model_to_save.state_dict(), "./Models/mobilenet_v2_cont_ddp_best.pth")
+                torch.save(model_to_save, "./Models/mobilenet_v2_cont_ddp_best_full.pth")
+                
+                # ========== UPDATED: Save checkpoint with complete training state ==========
+                checkpoint = {
+                    'epoch': epoch + 1,
+                    'model_state_dict': model_to_save.state_dict(),
+                    'optimizer_state_dict': optimizer.state_dict(),
+                    'scheduler_state_dict': scheduler.state_dict(),
+                    'best_val_acc': best_val_acc,
+                    'best_val_loss': best_val_loss,
+                    'patience_counter': patience_counter,
+                    'train_losses': train_losses,
+                    'val_losses': val_losses,
+                    'val_accuracies': val_accuracies,
+                }
+                torch.save(checkpoint, "./Models/mobilenet_v2_cont_ddp_best_checkpoint.pth")
+                # ===========================================================================
+                
+                print(f"✅ Best model saved at epoch {epoch + 1}")
+                
+                # Log to TensorBoard
+                writer.add_text("Best_Model", 
+                               f"Best model saved at epoch {epoch + 1} with accuracy {best_val_acc:.2f}%",
+                               epoch)
+            else:
+                patience_counter += 1
+                print(f"No improvement. Patience: {patience_counter}/{EARLY_STOPPING_PATIENCE}")
+            
+            # ========== UPDATED: Save regular checkpoint every N epochs ==========
+            if (epoch + 1) % args.save_every == 0:
+                print(f"💾 Saving checkpoint at epoch {epoch + 1}...")
+                model_to_save = model.module if hasattr(model, 'module') else model
+                checkpoint = {
+                    'epoch': epoch + 1,
+                    'model_state_dict': model_to_save.state_dict(),
+                    'optimizer_state_dict': optimizer.state_dict(),
+                    'scheduler_state_dict': scheduler.state_dict(),
+                    'best_val_acc': best_val_acc,
+                    'best_val_loss': best_val_loss,
+                    'patience_counter': patience_counter,
+                    'train_losses': train_losses,
+                    'val_losses': val_losses,
+                    'val_accuracies': val_accuracies,
+                }
+                torch.save(checkpoint, f"./Models/mobilenet_v2_cont_ddp_checkpoint_epoch_{epoch + 1}.pth")
+                print(f"✅ Checkpoint saved at epoch {epoch + 1}")
+            # ====================================================================
+            
+            # Early Stopping Check
+            if patience_counter >= EARLY_STOPPING_PATIENCE:
+                print(f"\n🛑 Early stopping triggered after {epoch + 1} epochs")
+                print(f"Best validation accuracy: {best_val_acc:.2f}%")
+                writer.add_text("Early_Stopping", 
+                               f"Training stopped at epoch {epoch + 1}. Best accuracy: {best_val_acc:.2f}%",
+                               epoch)
+                break
 
         scheduler.step(val_loss)
 
-    # 6. Save model and plot results (only on rank 0)
+    # 6. Save final model and plot results (only on rank 0)
     if rank == 0:
-        print("Saving model...")
-        torch.save(model.module.state_dict(), "./Models/mobilenet_v2_cont_ddp.pth")
-        print("Model saved successfully!")
+        print("\n" + "="*60)
+        print("Training completed!")
+        print(f"Best validation accuracy achieved: {best_val_acc:.2f}%")
+        print(f"Best validation loss: {best_val_loss:.4f}")
+        print("="*60 + "\n")
+        
+        print("Saving final model...")
+        model_to_save = model.module if hasattr(model, 'module') else model
+        torch.save(model.module.state_dict(), "./Models/mobilenet_v2_cont_ddp_final.pth")
+        torch.save(model_to_save, "./Models/mobilenet_v2_cont_ddp_full_final.pth")
+        
+        # Save final checkpoint
+        checkpoint = {
+            'epoch': epoch + 1,
+            'model_state_dict': model_to_save.state_dict(),
+            'optimizer_state_dict': optimizer.state_dict(),
+            'scheduler_state_dict': scheduler.state_dict(),
+            'best_val_acc': best_val_acc,
+            'best_val_loss': best_val_loss,
+            'patience_counter': patience_counter,
+            'train_losses': train_losses,
+            'val_losses': val_losses,
+            'val_accuracies': val_accuracies,
+        }
+        torch.save(checkpoint, "./Models/mobilenet_v2_cont_ddp_final_checkpoint.pth")
+        print("Final model saved successfully!")
 
         # Plot training curves
-        plot_training_curves(train_losses, val_losses, val_accuracies, NUM_EPOCHS)
+        plot_training_curves(train_losses, val_losses, val_accuracies, len(train_losses))
+
+        # Log final summary to TensorBoard
+        writer.add_hparams(
+            {
+                'batch_size': BATCH_SIZE,
+                'learning_rate': LEARNING_RATE,
+                'epochs_trained': len(train_losses),
+                'early_stopping_patience': EARLY_STOPPING_PATIENCE,
+            },
+            {
+                'best_val_accuracy': best_val_acc,
+                'best_val_loss': best_val_loss,
+                'final_val_accuracy': val_accuracies[-1] if val_accuracies else 0,
+            }
+        )
+
+        # Close TensorBoard writer
+        writer.close()
+        print(f"TensorBoard logs saved. Run: tensorboard --logdir=./runs")
 
     cleanup()
 
@@ -240,9 +433,25 @@ def plot_training_curves(train_losses, val_losses, val_accuracies, num_epochs):
 
 
 def main():
+    # ========== Parse command-line arguments ==========
+    parser = argparse.ArgumentParser(description='Train MobileNetV2 with DDP')
+    parser.add_argument('--resume', action='store_true', 
+                        help='Resume training from checkpoint')
+    parser.add_argument('--checkpoint-path', type=str, 
+                        default='./Models/mobilenet_v2_cont_ddp_best_checkpoint.pth',
+                        help='Path to checkpoint file (default: ./Models/mobilenet_v2_cont_ddp_best_checkpoint.pth)')
+    parser.add_argument('--save-every', type=int, default=5,
+                        help='Save checkpoint every N epochs (default: 5)')
+    args = parser.parse_args()
+    # =======================================================
+    
     world_size = torch.cuda.device_count()
     print(f"Spawning training on {world_size} GPUs")
-    mp.spawn(train_model, args=(world_size,), nprocs=world_size, join=True)
+    
+    if args.resume:
+        print(f"Resume mode enabled - will load from: {args.checkpoint_path}")
+    
+    mp.spawn(train_model, args=(world_size, args), nprocs=world_size, join=True)
 
 
 if __name__ == "__main__":
