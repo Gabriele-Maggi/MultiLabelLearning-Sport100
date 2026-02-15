@@ -18,6 +18,7 @@ from torch.utils.tensorboard import SummaryWriter
 from torchinfo import summary
 from torchvision import datasets, models
 from tqdm import tqdm
+from datetime import datetime
 
 
 def validate(model, valid_loader, criterion, rank, device):
@@ -97,14 +98,21 @@ def train_model(rank, world_size, args):
     # TensorBoard setup (only on rank 0)
     writer = None
     if rank == 0:
-        log_dir = "./runs/mobilenet_v2_cont_ddp"
+        log_dir = f"./runs/mobilenet_v2_{MODEL_TYPE}_{datetime.now().isoformat()}"
         os.makedirs(log_dir, exist_ok=True)
         writer = SummaryWriter(log_dir=log_dir)
         print(f"TensorBoard logs will be saved to: {log_dir}")
 
     # 2. Model Setup
-    model_base = Model(num_classes=NUM_CLASSES, pretrained=PRETRAIN).to(rank)
+    model = Model(num_classes=NUM_CLASSES, pretrained=PRETRAIN).to(rank)
 
+    moco_model = load_moco_model("./Models/mobilenet_v2_moco_pretrain.pth")
+    model = create_downstream_moco_model(
+        moco_model,
+    ).to(rank)
+    
+
+    """
     con_model = load_contrastive_model("./Models/mobilenet_v2_ssl_pretrain.pth")
     model = create_downstream_model(
         con_model,
@@ -114,7 +122,7 @@ def train_model(rank, world_size, args):
         # Use projector output (256D instead of 1280D)
         use_projector_features=True,
     ).to(rank)
-
+    """
     if rank == 0:
         summary(model, (1, 3, 224, 224))
 
@@ -122,10 +130,10 @@ def train_model(rank, world_size, args):
     
     # 3. Data Preparation with DistributedSampler
     train_dataset = datasets.ImageFolder(
-        root=f"{DATA_DIR}/train", transform=model_base.get_training_transforms()
+        root=f"{DATA_DIR}/train", transform=Model().get_training_transforms()
     )
     valid_dataset = datasets.ImageFolder(
-        root=f"{DATA_DIR}/valid", transform=model_base.get_validation_transforms()
+        root=f"{DATA_DIR}/valid", transform=Model().get_validation_transforms()
     )
 
     train_sampler = DistributedSampler(
@@ -142,6 +150,8 @@ def train_model(rank, world_size, args):
         sampler=train_sampler,
         num_workers=4,
         pin_memory=True,
+        persistent_workers=True,
+        prefetch_factor=2,
     )
 
     valid_loader = DataLoader(
@@ -289,8 +299,8 @@ def train_model(rank, world_size, args):
                 
                 # Save the best model
                 model_to_save = model.module if hasattr(model, 'module') else model
-                torch.save(model_to_save.state_dict(), "./Models/mobilenet_v2_cont_ddp_best.pth")
-                torch.save(model_to_save, "./Models/mobilenet_v2_cont_ddp_best_full.pth")
+                torch.save(model_to_save.state_dict(), "./Models/mobilenet_v2_{MODEL_TYPE}.pth")
+                torch.save(model_to_save, f"./Models/mobilenet_v2_{MODEL_TYPE}_full.pth")
                 
                 # ========== UPDATED: Save checkpoint with complete training state ==========
                 checkpoint = {
@@ -305,7 +315,7 @@ def train_model(rank, world_size, args):
                     'val_losses': val_losses,
                     'val_accuracies': val_accuracies,
                 }
-                torch.save(checkpoint, "./Models/mobilenet_v2_cont_ddp_best_checkpoint.pth")
+                torch.save(checkpoint, f"./Models/mobilenet_v2_{MODEL_TYPE}_checkpoint.pth")
                 # ===========================================================================
                 
                 print(f"✅ Best model saved at epoch {epoch + 1}")
@@ -318,25 +328,7 @@ def train_model(rank, world_size, args):
                 patience_counter += 1
                 print(f"No improvement. Patience: {patience_counter}/{EARLY_STOPPING_PATIENCE}")
             
-            # ========== UPDATED: Save regular checkpoint every N epochs ==========
-            if (epoch + 1) % args.save_every == 0:
-                print(f"💾 Saving checkpoint at epoch {epoch + 1}...")
-                model_to_save = model.module if hasattr(model, 'module') else model
-                checkpoint = {
-                    'epoch': epoch + 1,
-                    'model_state_dict': model_to_save.state_dict(),
-                    'optimizer_state_dict': optimizer.state_dict(),
-                    'scheduler_state_dict': scheduler.state_dict(),
-                    'best_val_acc': best_val_acc,
-                    'best_val_loss': best_val_loss,
-                    'patience_counter': patience_counter,
-                    'train_losses': train_losses,
-                    'val_losses': val_losses,
-                    'val_accuracies': val_accuracies,
-                }
-                torch.save(checkpoint, f"./Models/mobilenet_v2_cont_ddp_checkpoint_epoch_{epoch + 1}.pth")
-                print(f"✅ Checkpoint saved at epoch {epoch + 1}")
-            # ====================================================================
+
             
             # Early Stopping Check
             if patience_counter >= EARLY_STOPPING_PATIENCE:
@@ -359,8 +351,8 @@ def train_model(rank, world_size, args):
         
         print("Saving final model...")
         model_to_save = model.module if hasattr(model, 'module') else model
-        torch.save(model.module.state_dict(), "./Models/mobilenet_v2_cont_ddp_final.pth")
-        torch.save(model_to_save, "./Models/mobilenet_v2_cont_ddp_full_final.pth")
+        torch.save(model.module.state_dict(), F"./Models/mobilenet_{MODEL_TYPE}_final.pth")
+        torch.save(model_to_save, F"./Models/mobilenet_{MODEL_TYPE}_full_final.pth")
         
         # Save final checkpoint
         checkpoint = {
@@ -375,7 +367,7 @@ def train_model(rank, world_size, args):
             'val_losses': val_losses,
             'val_accuracies': val_accuracies,
         }
-        torch.save(checkpoint, "./Models/mobilenet_v2_cont_ddp_final_checkpoint.pth")
+        torch.save(checkpoint, f"./Models/mobilenet_{MODEL_TYPE}_final_checkpoint.pth")
         print("Final model saved successfully!")
 
         # Plot training curves
@@ -427,7 +419,7 @@ def plot_training_curves(train_losses, val_losses, val_accuracies, num_epochs):
     ax2.grid(True, alpha=0.3)
 
     plt.tight_layout()
-    plt.savefig("training_curves_ddp.png", dpi=300, bbox_inches="tight")
+    plt.savefig("training_curves_baselinep.png", dpi=300, bbox_inches="tight")
     print("Training curves saved as 'training_curves_ddp.png'")
     plt.close()
 
