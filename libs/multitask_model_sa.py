@@ -30,7 +30,16 @@ class SegmentationClassificationLoss(nn.Module):
             clf_labels: (B,) - classification ground truth
         """
         # Compute raw losses
-        loss_seg = F.cross_entropy(seg_logits, seg_labels)
+        
+        num_classes = seg_logits.size(1) 
+        #counts = torch.bincount(seg_labels.view(-1), minlength=num_classes).float()
+        #class_weights = counts / sum(counts)
+        #class_weights = class_weights / class_weights.mean()
+        #print("Each class weights: ", class_weights)
+        
+        loss_seg = self.dice_loss(seg_logits, seg_labels, num_classes)
+
+        # loss_seg = F.cross_entropy(seg_logits, seg_labels, weight=class_weights)
         loss_clf = F.cross_entropy(clf_logits, clf_labels)
 
         # Apply uncertainty weighting
@@ -51,6 +60,33 @@ class SegmentationClassificationLoss(nn.Module):
         }
 
         return total_loss, loss_dict
+        
+    def dice_loss(self, pred, target, num_classes):
+        """
+        Simple Dice loss for multi-class segmentation
+        Args:
+            pred: (B, C, H, W) - logits
+            target: (B, H, W) - ground truth labels
+        """
+        # Convert logits to probabilities
+        pred = F.softmax(pred, dim=1)
+        
+        # One-hot encode target
+        target_one_hot = F.one_hot(target, num_classes).permute(0, 3, 1, 2).float()
+        
+        # Flatten spatial dimensions
+        pred = pred.flatten(2)  # (B, C, H*W)
+        target_one_hot = target_one_hot.flatten(2)  # (B, C, H*W)
+        
+        # Compute Dice coefficient
+        intersection = (pred * target_one_hot).sum(dim=2)  # (B, C)
+        union = pred.sum(dim=2) + target_one_hot.sum(dim=2)  # (B, C)
+        
+        dice = (2.0 * intersection + 1e-7) / (union + 1e-7)
+        
+        # Average over classes and batch
+        return 1.0 - dice.mean()
+
 
 
 class DecoderBlock(nn.Module):
@@ -189,7 +225,7 @@ class MultiTask_Seg_Class(nn.Module):
         num_clf_classes: int = 10,  
         shared_hidden_dim: int = 512,
         classification_hidden_dim: int = 256,
-        decoder_channels: list = [256, 128, 64, 32],
+        decoder_channels: list = [256, 128, 64, 32, 20],
         dropout: float = 0.3,
     ):
         super().__init__()
@@ -208,7 +244,8 @@ class MultiTask_Seg_Class(nn.Module):
         # Layer 2-14: 96 channels at 14x14
         # Layer 2-7: 32 channels at 28x28  
         # Layer 2-4: 24 channels at 56x56
-        self.skip_channels = [96, 32, 24]
+        # Added 16 for 112x112 resolution
+        self.skip_channels = [96, 32, 24, 16]
 
         # Shared feature processing for classification
         self.shared_fc = nn.Sequential(
@@ -242,10 +279,11 @@ class MultiTask_Seg_Class(nn.Module):
     def _register_hooks(self):
         """Register forward hooks to extract skip connection features from MobileNetV2"""
         # Based on your model structure:
+        # Index 1: layer 2-2 (16 channels, 112x112) 
         # Index 3: layer 2-4 (24 channels, 56x56)
         # Index 6: layer 2-7 (32 channels, 28x28)
         # Index 13: layer 2-14 (96 channels, 14x14)
-        skip_indices = [3, 6, 13]
+        skip_indices = [1, 3, 6, 13]
         
         def make_hook(idx):
             def hook(module, input, output):

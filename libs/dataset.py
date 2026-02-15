@@ -134,14 +134,20 @@ class SegmentationDataset(Dataset):
         # 1. Get image and path
         img, class_idx = self.base_dataset[idx]
         img_path, _ = self.base_dataset.samples[idx]
+
         
         # 2. Construct path and load mask
         rel_path = os.path.relpath(img_path, self.base_dataset.root)
         
         rel_path_no_ext, _ = os.path.splitext(rel_path)
-        seg_rel_path = rel_path_no_ext + ".png"
 
+        dirname = os.path.dirname(rel_path_no_ext)
+        basename = os.path.basename(rel_path_no_ext)
+        padded_basename = basename.zfill(3)
+
+        seg_rel_path = os.path.join(dirname, padded_basename + ".png")
         seg_path = os.path.join(self.seg_maps_root, seg_rel_path)
+        
         
         # print("aaaaaaaaa", seg_path)
         if os.path.exists(seg_path):
@@ -149,9 +155,18 @@ class SegmentationDataset(Dataset):
             # print(Image.open(seg_path).size)
             mask_pil = Image.open(seg_path) # .convert('L')
         else:
-            print("NO IMAGE FOUND", seg_path)
-            # Fallback to a zero mask if file is missing
-            mask_pil = Image.new('L', img.size)
+            padded_basename = basename.zfill(2)
+            seg_rel_path = os.path.join(dirname, padded_basename + ".png")
+            seg_path = os.path.join(self.seg_maps_root, seg_rel_path)
+            # print("aaaaaaaaa", seg_path)
+            if os.path.exists(seg_path):
+                # Open as 'P' (Palette) or 'L' (Grayscale) to keep raw integer indices
+                # print(Image.open(seg_path).size)
+                mask_pil = Image.open(seg_path) # .convert('L')
+            else:
+                print("NO IMAGE FOUND", seg_path)
+                # Fallback to a zero mask if file is missing
+                mask_pil = Image.new('L', img.size)
     
         # 3. Synchronized Resizing
         # If your transform resizes the image, you MUST resize the mask too.

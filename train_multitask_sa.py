@@ -302,7 +302,6 @@ def train_seg_class_model(rank, world_size):
         num_clf_classes=NUM_CLF_CLASSES,
         shared_hidden_dim=512,
         classification_hidden_dim=256,
-        decoder_channels=[256, 128, 64, 32],
         dropout=0.3,
     ).to(rank)
 
