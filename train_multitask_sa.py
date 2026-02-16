@@ -266,7 +266,7 @@ def train_seg_class_model(rank, world_size):
 
     # 1. Hyperparameters
     BATCH_SIZE = 128  # Smaller batch size for segmentation (memory intensive)
-    NUM_EPOCHS = 100
+    NUM_EPOCHS = 150
     LEARNING_RATE = 1e-3
     DATA_DIR = "exam_dataset"  # Update with your dataset path
     
@@ -286,7 +286,7 @@ def train_seg_class_model(rank, world_size):
     NUM_SEG_CLASSES = 20  # e.g., Pascal VOC
     NUM_CLF_CLASSES = 100  # Update based on your classification task
     PRETRAIN = True
-
+    
     # TensorBoard setup (only on rank 0)
     writer = None
     if rank == 0:
@@ -347,9 +347,7 @@ def train_seg_class_model(rank, world_size):
         optimizer, 
         mode="min", 
         factor=0.5,       
-        patience=15,      
-        threshold=1e-4,  
-        cooldown=5      
+        patience=5     
     )
 
     # Track metrics for plotting
@@ -466,7 +464,7 @@ def train_seg_class_model(rank, world_size):
                 _loss = loss_fn.module if hasattr(loss_fn, 'module') else loss_fn
 
                 torch.save(_model.state_dict(), BEST_MODEL_PATH)
-                # torch.save(_model, BEST_MODEL_PATH_F)
+                torch.save(_model, BEST_MODEL_PATH_F)
                 torch.save(_loss.state_dict(), BEST_LOSS_FN_PATH)
                 
                 print(f"   ✓ Best model saved successfully!\n")

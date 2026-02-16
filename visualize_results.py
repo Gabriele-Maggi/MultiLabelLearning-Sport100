@@ -25,7 +25,7 @@ def evaluate_on_testset(model, test_dir, device, batch_size=128, is_multitask=Fa
     # Load dataset
     if is_multitask:
         base_dataset = datasets.ImageFolder(root=test_dir)
-        test_dataset = MultiTaskDataset(base_dataset, transform)
+        test_dataset = MultiTaskDataset(base_dataset, transform)         
     else:
         test_dataset = datasets.ImageFolder(root=test_dir, transform=transform)
 
@@ -73,19 +73,28 @@ def collect_all_results(
     models_config = [
         {
             "name": "Baseline",
-            "path": f"{models_dir}/mobilenet_v2_cont_ddp_best_full.pth",
-            "is_multitask": False,
+            "path": f"{models_dir}/mobilenet_v2_baseline_full.pth",
+            "is_multitask": False, "attention": False
         },
         {
-            "name": "Multi-Task 1",
-            "path": f"{models_dir}/multitask_model_lw_best_full.pth",
-            "is_multitask": True,
+            "name": "MoCo Downstream",
+            "path": f"{models_dir}/mobilenet_v2_moco_added_full.pth",
+            "is_multitask": False, "attention": False
         },
         {
-            "name": "Multi-Task 2",
-            "path": f"{models_dir}/Models/multitask_model_lw_attention_best_full.pth",
+            "name": "Multi-Label Classifier Head",
+            "path": f"{models_dir}/multitask_model_four-heads_best_full.pth",
             "is_multitask": True,
+            "attention": False
         },
+
+        {
+            "name": "Multi-Label Attention",
+            "path": f"{models_dir}/multitask_model_attention_best_full.pth",
+            "is_multitask": True,
+            "attention": True
+        },
+
     ]
 
     for model_config in models_config:

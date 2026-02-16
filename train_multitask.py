@@ -16,7 +16,7 @@ from torch.utils.tensorboard import SummaryWriter
 from torchinfo import summary
 from torchvision import datasets
 from tqdm import tqdm
-
+import argparse
 
 def validate_multitask(model, loss_fn, valid_loader, rank, device):
     """
@@ -143,7 +143,7 @@ def weight_scheduler(epoch, total_epochs, start_val=0.0, end_val=2.0):
     return min(weight, end_val)
 
 
-def train_multitask_model(rank, world_size):
+def train_multitask_model(rank, world_size, attention_param=True):
     setup(rank, world_size)
 
     # 1. Hyperparameters
@@ -152,18 +152,26 @@ def train_multitask_model(rank, world_size):
     LEARNING_RATE = 1e-3
     DATA_DIR = "exam_dataset"
     MAPPING_FILE = "./Artifacts/mapping.json"
+    
+    if attention_param:
+        TYPE = "attention_2"
+        ATTENTION = True
+    else:
+        print("Four head model")
+        TYPE = "four-heads"
+        ATTENTION = False
 
-    TYPE = "attention"
     MODEL_PATH = f"./Models/multitask_model_{TYPE}.pth"
     MODEL_PATH_F = f"./Models/multitask_model_{TYPE}_full.pth"
     MODEL_WEIGHT = f"./Models/loss_fn_{TYPE}.pth"
 
     # NEW: Early Stopping Configuration
-    EARLY_STOPPING_PATIENCE = 10  # Stop if no improvement for this many epochs
+    EARLY_STOPPING_PATIENCE = 20  # Stop if no improvement for this many epochs
     EARLY_STOPPING_MIN_DELTA = 0.001  # Minimum change to qualify as improvement
     BEST_MODEL_PATH = f"./Models/multitask_model_{TYPE}_best.pth"
     BEST_MODEL_PATH_F = f"./Models/multitask_model_{TYPE}_best_full.pth"
     BEST_LOSS_FN_PATH = f"./Models/loss_fn_{TYPE}_best.pth"
+    
 
     # Task-specific settings
     NUM_ENV_CLASSES = 5
@@ -189,7 +197,7 @@ def train_multitask_model(rank, world_size):
         num_fused_classes=NUM_FUSED_CLASSES,
         shared_hidden_dim=512,
         dropout=0.3,
-        use_attention_fusion=True,
+        use_attention_fusion=ATTENTION,
     ).to(rank)
 
     if rank == 0:
@@ -601,9 +609,17 @@ def get_fused_weight(epoch, total_epochs, start_val=1.0, end_val=2.0):
 
 
 def main():
+    parser = argparse.ArgumentParser(description='Batch training of mumultitask models')
+    parser.add_argument('--attention', type=bool, default=True,
+                        help='attention or classification head')
+
+    args = parser.parse_args()
+
     world_size = torch.cuda.device_count()
     print(f"Spawning training on {world_size} GPUs")
-    mp.spawn(train_multitask_model, args=(world_size,), nprocs=world_size, join=True)
+    # args.attention
+    ATT = True
+    mp.spawn(train_multitask_model, args=(world_size, ATT,), nprocs=world_size, join=True)
 
 
 if __name__ == "__main__":

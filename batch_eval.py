@@ -734,6 +734,101 @@ def evaluate_single_model(model_config, data_dir, device, batch_size=128):
             'task_info': task_info
         }
     
+    elif model_type == "seg_class":
+        num_seg_classes = model_config.get('num_seg_classes', 19)
+        num_clf_classes = model_config.get('num_clf_classes', 100)
+        load_state_dict = model_config.get('load_state_dict', False)
+        
+        # If loading state_dict, we need to initialize the model first
+        if load_state_dict:
+            print("Loading model architecture and state_dict separately...")
+            # Get model configuration parameters
+            pretrained = model_config.get('pretrained', True)
+            shared_hidden_dim = model_config.get('shared_hidden_dim', 512)
+            classification_hidden_dim = model_config.get('classification_hidden_dim', 256)
+            decoder_channels = model_config.get('decoder_channels', [512, 256, 128, 64, 32])
+            dropout = model_config.get('dropout', 0.3)
+            
+            # Import and initialize the model
+            try:
+                from libs.multitask_seg_class_model import MultiTask_Seg_Class
+                model = MultiTask_Seg_Class(
+                    pretrained=pretrained,
+                    num_seg_classes=num_seg_classes,
+                    num_clf_classes=num_clf_classes,
+                    shared_hidden_dim=shared_hidden_dim,
+                    classification_hidden_dim=classification_hidden_dim,
+                    decoder_channels=decoder_channels,
+                    dropout=dropout
+                )
+            except ImportError:
+                print("Error: Could not import MultiTask_Seg_Class from libs.multitask_seg_class_model")
+                print("Make sure the model class is available in your libs folder")
+                raise
+            
+            # Load state dict
+            state_dict = torch.load(model_path, map_location=device)
+            model.load_state_dict(state_dict)
+            model = model.to(device)
+            model.eval()
+            print("Model loaded successfully from state_dict")
+        # else: model is already loaded above (full model)
+        
+        # Get transforms and dataset
+        transform = model.get_validation_transforms()
+        
+        # Assuming SegClassDataset exists in libs
+        base_test_dataset = datasets.ImageFolder(root=test_dir)
+        try:
+            test_dataset = SegClassDataset(base_test_dataset, transform)
+        except:
+            print("Warning: SegClassDataset not found in libs, using placeholder")
+            # Create a simple wrapper if SegClassDataset doesn't exist
+            class SimpleSegClassDataset:
+                def __init__(self, base_dataset, transform):
+                    self.dataset = base_dataset
+                    self.transform = transform
+                    
+                def __len__(self):
+                    return len(self.dataset)
+                
+                def __getitem__(self, idx):
+                    img, clf_label = self.dataset[idx]
+                    # Create dummy segmentation label (you'll need real labels)
+                    seg_label = torch.zeros((224, 224), dtype=torch.long)
+                    if self.transform:
+                        img = self.transform(img)
+                    return img, seg_label, clf_label
+            
+            test_dataset = SimpleSegClassDataset(base_test_dataset, transform)
+        
+        test_loader = DataLoader(
+            test_dataset,
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=4,
+            pin_memory=True
+        )
+        
+        # Evaluate
+        results = evaluate_seg_class_model(
+            model, test_loader, device, 
+            num_seg_classes, num_clf_classes,
+            class_names=base_test_dataset.classes
+        )
+        
+        # Print results
+        print_seg_class_metrics(results, model_name)
+        
+        return {
+            'type': 'seg_class',
+            'metrics': results,
+            'num_seg_classes': num_seg_classes,
+            'num_clf_classes': num_clf_classes,
+            'test_dataset': test_dataset,
+            'model': model  # Store model for visualization
+        }
+    
     else:
         raise ValueError(f"Unknown model type: {model_type}")
 
@@ -837,6 +932,63 @@ def batch_evaluate(config_path, output_dir, data_dir="exam_dataset", batch_size=
                         str(model_output_dir / f"metrics_{task}.json")
                     )
             
+            elif results['type'] == 'seg_class':
+                # Save confusion matrix for classification
+                plot_confusion_matrix(
+                    results['metrics']['classification']['confusion_matrix'],
+                    [f"C{i}" for i in range(results['num_clf_classes'])],
+                    str(model_output_dir / "confusion_matrix_classification.png"),
+                    f"{model_name} - Classification"
+                )
+                
+                # Save confusion matrix for segmentation (may be large)
+                if results['num_seg_classes'] <= 50:  # Only if not too many classes
+                    plot_confusion_matrix(
+                        results['metrics']['segmentation']['confusion_matrix'],
+                        [f"S{i}" for i in range(results['num_seg_classes'])],
+                        str(model_output_dir / "confusion_matrix_segmentation.png"),
+                        f"{model_name} - Segmentation"
+                    )
+                
+                # Create IoU bar plot
+                iou_per_class = results['metrics']['segmentation']['iou_per_class']
+                plt.figure(figsize=(12, max(6, results['num_seg_classes'] * 0.3)))
+                y_pos = np.arange(results['num_seg_classes'])
+                plt.barh(y_pos, iou_per_class, color='steelblue', alpha=0.7)
+                plt.xlabel('IoU (%)', fontsize=12)
+                plt.ylabel('Class ID', fontsize=12)
+                plt.title(f'{model_name} - Per-Class IoU', fontsize=14, fontweight='bold')
+                plt.yticks(y_pos, [f'C{i}' for i in range(results['num_seg_classes'])])
+                plt.axvline(x=results['metrics']['segmentation']['mean_iou'], 
+                           color='red', linestyle='--', linewidth=2, label=f"Mean IoU: {results['metrics']['segmentation']['mean_iou']:.2f}%")
+                plt.legend()
+                plt.grid(axis='x', alpha=0.3)
+                plt.tight_layout()
+                plt.savefig(str(model_output_dir / "iou_per_class.png"), dpi=300, bbox_inches='tight')
+                plt.close()
+                
+                # Save metrics to JSON
+                save_metrics_to_json(
+                    results['metrics']['classification'],
+                    str(model_output_dir / "metrics_classification.json")
+                )
+                save_metrics_to_json(
+                    results['metrics']['segmentation'],
+                    str(model_output_dir / "metrics_segmentation.json")
+                )
+                
+                # Generate segmentation visualizations
+                print(f"\nGenerating segmentation visualizations...")
+                # Use the model stored in results instead of reloading
+                visualize_segmentation_results(
+                    results['model'],
+                    results['test_dataset'],
+                    device,
+                    str(model_output_dir),
+                    num_samples=model_config.get('num_viz_samples', 5),
+                    num_seg_classes=results['num_seg_classes']
+                )
+            
             print(f"\n✓ {model_name} evaluation complete!")
             print(f"  Results saved to: {model_output_dir}")
             
@@ -885,6 +1037,23 @@ def batch_evaluate(config_path, output_dir, data_dir="exam_dataset", batch_size=
                     f.write(f"    Precision (Macro):  {metrics['precision_macro']:.2f}%\n")
                     f.write(f"    Recall (Macro):     {metrics['recall_macro']:.2f}%\n")
                     f.write(f"    F1-Score (Macro):   {metrics['f1_macro']:.2f}%\n")
+            
+            elif results['type'] == 'seg_class':
+                clf_metrics = results['metrics']['classification']
+                seg_metrics = results['metrics']['segmentation']
+                
+                f.write(f"\n  Classification Task:\n")
+                f.write(f"    Accuracy:           {clf_metrics['accuracy']:.2f}%\n")
+                f.write(f"    Precision (Macro):  {clf_metrics['precision_macro']:.2f}%\n")
+                f.write(f"    Recall (Macro):     {clf_metrics['recall_macro']:.2f}%\n")
+                f.write(f"    F1-Score (Macro):   {clf_metrics['f1_macro']:.2f}%\n")
+                
+                f.write(f"\n  Segmentation Task:\n")
+                f.write(f"    Pixel Accuracy:     {seg_metrics['pixel_accuracy']:.2f}%\n")
+                f.write(f"    Mean IoU:           {seg_metrics['mean_iou']:.2f}%\n")
+                f.write(f"    Precision (Macro):  {seg_metrics['precision_macro']:.2f}%\n")
+                f.write(f"    Recall (Macro):     {seg_metrics['recall_macro']:.2f}%\n")
+                f.write(f"    F1-Score (Macro):   {seg_metrics['f1_macro']:.2f}%\n")
     
     print(f"\n{'='*70}")
     print("BATCH EVALUATION COMPLETE!")

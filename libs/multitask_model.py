@@ -133,12 +133,21 @@ class MultiTaskWithFusionModel(nn.Module):
             )
 
             self.fusion_classifier = nn.Sequential(
-                nn.Linear(task_hidden_dim, task_hidden_dim), # <- shared_hidden_dim
+                nn.Linear(task_hidden_dim + shared_hidden_dim, task_hidden_dim), # <- shared_hidden_dim
                 nn.ReLU(),
                 nn.Dropout(dropout),
                 nn.BatchNorm1d(task_hidden_dim),
                 nn.Linear(task_hidden_dim, num_fused_classes),
             )
+        else:
+            self.fusion_classifier = nn.Sequential(
+                nn.Linear(shared_hidden_dim, task_hidden_dim), # <- shared_hidden_dim
+                nn.ReLU(),
+                nn.Dropout(dropout),
+                nn.BatchNorm1d(task_hidden_dim),
+                nn.Linear(task_hidden_dim, num_fused_classes),
+            )
+
 
     def get_training_transforms(self):
         return self.base_model.get_training_transforms()
@@ -163,10 +172,16 @@ class MultiTaskWithFusionModel(nn.Module):
 
         if self.use_attention_fusion:
             # Attention skipped
+
             fused_repr, attention_weights = self.fusion_attention(  
                   env_feat, obj_feat, type_feat
             )
-            fused_logits = self.fusion_classifier(fused_repr) # <---
+            fused_combined = torch.cat([fused_repr, shared_repr], dim=1)
+            fused_logits = self.fusion_classifier(fused_combined) # <---
+        
+        else:
+            fused_logits = self.fusion_classifier(shared_repr)
+
 
         if return_attention_weights:
             return (
@@ -190,9 +205,10 @@ class TaskAttentionFusion(nn.Module):
         env_dim: int,
         obj_dim: int,
         type_dim: int,
+        # feature_dim: int,
         hidden_dim: int,
-        num_heads: int = 4,
-        num_layers: int = 2,  # Number of transformer layers
+        num_heads: int = 16,
+        num_layers: int = 1,  # Number of transformer layers
     ):
         super(TaskAttentionFusion, self).__init__()
 
@@ -202,6 +218,8 @@ class TaskAttentionFusion(nn.Module):
         self.env_proj = nn.Linear(env_dim, hidden_dim)
         self.obj_proj = nn.Linear(obj_dim, hidden_dim)
         self.type_proj = nn.Linear(type_dim, hidden_dim)
+
+        # self.feature_dim = nn.Linear(env_dim, hidden_dim)
 
         # Learnable CLS token
         self.cls_token = nn.Parameter(torch.randn(1, 1, hidden_dim))
