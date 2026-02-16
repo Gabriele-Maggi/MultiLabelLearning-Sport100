@@ -445,7 +445,7 @@ def train_seg_class_model(rank, world_size):
         # Early stopping and best model logic (rank 0 only)
         if rank == 0:
             # Check if this is the best model based on mean IoU
-            current_val_metric = val_metrics_epoch["seg_mean_iou"]
+            current_val_metric = val_metrics_epoch["clf_accuracy"]
             current_val_loss = avg_val_losses["total"]
             
             is_best = False

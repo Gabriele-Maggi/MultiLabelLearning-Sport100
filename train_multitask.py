@@ -153,16 +153,17 @@ def train_multitask_model(rank, world_size):
     DATA_DIR = "exam_dataset"
     MAPPING_FILE = "./Artifacts/mapping.json"
 
-    MODEL_PATH = "./Models/multitask_model_lw.pth"
-    MODEL_PATH_F = "./Models/multitask_model_lw_full.pth"
-    MODEL_WEIGHT = "./Models/loss_fn_lw.pth"
+    TYPE = "attention"
+    MODEL_PATH = f"./Models/multitask_model_{TYPE}.pth"
+    MODEL_PATH_F = f"./Models/multitask_model_{TYPE}_full.pth"
+    MODEL_WEIGHT = f"./Models/loss_fn_{TYPE}.pth"
 
     # NEW: Early Stopping Configuration
     EARLY_STOPPING_PATIENCE = 10  # Stop if no improvement for this many epochs
     EARLY_STOPPING_MIN_DELTA = 0.001  # Minimum change to qualify as improvement
-    BEST_MODEL_PATH = "./Models/multitask_model_lw_best.pth"
-    BEST_MODEL_PATH_F = "./Models/multitask_model_lw_best_full.pth"
-    BEST_LOSS_FN_PATH = "./Models/loss_fn_lw_best.pth"
+    BEST_MODEL_PATH = f"./Models/multitask_model_{TYPE}_best.pth"
+    BEST_MODEL_PATH_F = f"./Models/multitask_model_{TYPE}_best_full.pth"
+    BEST_LOSS_FN_PATH = f"./Models/loss_fn_{TYPE}_best.pth"
 
     # Task-specific settings
     NUM_ENV_CLASSES = 5
@@ -218,15 +219,20 @@ def train_multitask_model(rank, world_size):
         base_val_dataset,
         val_transform,
         BATCH_SIZE,
-        validation=True
     )
 
     # 4. Optimizer and Scheduler
     optimizer = torch.optim.Adam(
         list(model.parameters()) + list(loss_fn.parameters()), lr=LEARNING_RATE
     )
-    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min")
-
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, 
+        mode="min", 
+        factor=0.5,       
+        patience=15,      
+        threshold=1e-4,  
+        cooldown=5      
+    )
     # Track metrics for plotting
     train_losses = {"total": [], "env": [], "obj": [], "type": [], "fused": []}
     val_losses = {"total": [], "env": [], "obj": [], "type": [], "fused": []}

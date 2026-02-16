@@ -70,7 +70,8 @@ class SegmentationClassificationLoss(nn.Module):
             target: (B, H, W) - ground truth labels
         """
         # Convert logits to probabilities
-        pred = F.softmax(pred, dim=1)
+        # pred = F.softmax(pred, dim=1)
+        pred = torch.sigmoid(pred)
         
         # One-hot encode target
         target_one_hot = F.one_hot(target, num_classes).permute(0, 3, 1, 2).float()
@@ -226,7 +227,7 @@ class MultiTask_Seg_Class(nn.Module):
         num_clf_classes: int = 10,  
         shared_hidden_dim: int = 512,
         classification_hidden_dim: int = 256,
-        decoder_channels: list = [256, 128, 64, 32, 20],
+        decoder_channels: list = [512, 256, 128, 64, 32],
         dropout: float = 0.3,
     ):
         super().__init__()

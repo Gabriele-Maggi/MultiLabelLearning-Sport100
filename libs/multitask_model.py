@@ -3,6 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from libs.contrastive_model import *
+from libs.moco_model import *
 from libs.model import *
 
 
@@ -28,6 +29,7 @@ class MultiTaskUncertaintyLoss(nn.Module):
         loss_obj = F.cross_entropy(obj_logits, obj_labels)
         loss_type = F.cross_entropy(type_logits, type_labels)
         loss_fused = torch.tensor(0.0, device=env_logits.device)
+        
         if fused_logits is not None and fused_labels is not None:
             loss_fused = F.cross_entropy(fused_logits, fused_labels)
 
@@ -68,7 +70,7 @@ class MultiTaskWithFusionModel(nn.Module):
         num_env_classes: int = 5,
         num_obj_classes: int = 5,
         num_type_classes: int = 2,
-        num_fused_classes: int = 50,
+        num_fused_classes: int = 100,
         shared_hidden_dim: int = 512,
         task_hidden_dim: int = 256,
         dropout: float = 0.3,
@@ -78,9 +80,10 @@ class MultiTaskWithFusionModel(nn.Module):
 
         self.use_attention_fusion = use_attention_fusion
         if pretrained:
-            self.base_model = load_contrastive_model(
-                "./Models/mobilenet_v2_ssl_pretrain.pth"
-            )
+            self.base_model = load_moco_model("./Models/moco_mixdata_best_model.pth")
+            # self.base_model = load_contrastive_model(
+            #     "./Models/mobilenet_v2_ssl_pretrain.pth"
+            # )
         else:
             self.base_model = Model()
 
@@ -130,7 +133,7 @@ class MultiTaskWithFusionModel(nn.Module):
             )
 
             self.fusion_classifier = nn.Sequential(
-                nn.Linear(shared_hidden_dim, task_hidden_dim), # <- task_hidden_dim
+                nn.Linear(task_hidden_dim, task_hidden_dim), # <- shared_hidden_dim
                 nn.ReLU(),
                 nn.Dropout(dropout),
                 nn.BatchNorm1d(task_hidden_dim),
@@ -145,7 +148,7 @@ class MultiTaskWithFusionModel(nn.Module):
 
     def forward(self, x, return_attention_weights=False):
         features = self.backbone(x)
-        shared_repr = self.shared_fc(features)
+        shared_repr = self.shared_fc(features) # <---
 
         env_feat = self.env_features(shared_repr)
         obj_feat = self.obj_features(shared_repr)
@@ -160,10 +163,10 @@ class MultiTaskWithFusionModel(nn.Module):
 
         if self.use_attention_fusion:
             # Attention skipped
-            # fused_repr, attention_weights = self.fusion_attention(  
-            #      env_feat, obj_feat, type_feat
-            # )
-            fused_logits = self.fusion_classifier(shared_repr)
+            fused_repr, attention_weights = self.fusion_attention(  
+                  env_feat, obj_feat, type_feat
+            )
+            fused_logits = self.fusion_classifier(fused_repr) # <---
 
         if return_attention_weights:
             return (

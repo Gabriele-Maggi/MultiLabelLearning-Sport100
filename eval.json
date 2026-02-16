@@ -1,0 +1,28 @@
+{
+  "models": [
+    {
+      "name": "Baseline_MobileNetV2",
+      "type": "baseline",
+      "model_path": "Models/mobilenet_v2_cont_ddp_best_full.pth",
+      "num_classes": 100
+    },
+    {
+      "name": "MultiTask_Model",
+      "type": "multitask",
+      "model_path": "Models/multitask_model_lw_best_full.pth",
+      "num_env_classes": 5,
+      "num_obj_classes": 5,
+      "num_type_classes": 2,
+      "num_fused_classes": 100
+    },
+    {
+      "name": "MultiTask_Model",
+      "type": "multitask",
+      "model_path": "Models/multitask_model_lw_best_full.pth",
+      "num_env_classes": 5,
+      "num_obj_classes": 5,
+      "num_type_classes": 2,
+      "num_fused_classes": 100
+    }
+  ]
+}
