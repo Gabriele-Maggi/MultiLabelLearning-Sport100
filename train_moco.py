@@ -12,13 +12,14 @@ from torch.utils.data.distributed import DistributedSampler
 from torchinfo import summary
 from torchvision import datasets
 from tqdm import tqdm
-
+from torch.utils.data import ConcatDataset
 
 def train_model(rank, world_size):
     setup(rank, world_size)
     if rank==0:
         print("Setup done starting training...")
     
+    RUN = "mixdata"
     # 1. Hyperparameters
     BATCH_SIZE = 190
     NUM_EPOCHS = 150
@@ -47,13 +48,16 @@ def train_model(rank, world_size):
         print(f"  Momentum: {MOMENTUM}")
         print(f"  Temperature: {TEMPERATURE}")
 
-    model = DDP(model, device_ids=[rank], find_unused_parameters=False, broadcast_buffers=False)
+    model = DDP(model, device_ids=[rank], find_unused_parameters=False)
 
     # 3. Data Preparation with DistributedSampler
-    train_dataset = datasets.ImageFolder(root=f"{DATA_DIR}/train")
+    folders = [f"{DATA_DIR}/train", f"pretrain_dataset/human-rec-dataset/train"]
+    datasets_list = [datasets.ImageFolder(root=folder) for folder in folders]
+    combined_dataset = ConcatDataset(datasets_list)
+
     train_loader, train_sampler = create_ddp_loaders(
         ContrastiveDataset,
-        train_dataset,
+        combined_dataset,
         model.module.get_contrastive_transforms(),
         BATCH_SIZE,
     )
@@ -61,7 +65,10 @@ def train_model(rank, world_size):
     # 4. Loss and Optimizer
     # MoCo uses CrossEntropyLoss since the forward pass returns logits and labels
     criterion = nn.CrossEntropyLoss().to(rank)
+    # SGD as paper implementation
+    # optimizer = optim.SGD(model.parameters(), lr=LEARNING_RATE, momentum=0.9, weight_decay=1e-4)
     optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE)
+
 
     # Optional: Learning rate scheduler
     scheduler = optim.lr_scheduler.CosineAnnealingLR(
@@ -152,13 +159,14 @@ def train_model(rank, world_size):
         # Save best model
         if rank == 0 and avg_train_loss < best_loss:
             best_loss = avg_train_loss
-            best_model_path = "./Models/moco_best_model.pth"
+            best_model_path = f"./Models/moco_{RUN}_best_model.pth"
             torch.save(model.module.state_dict(), best_model_path)
             print(f"Best model saved with loss: {best_loss:.4f}")
+   
 
         # Save checkpoint periodically
         if rank == 0 and (epoch + 1) % 10 == 0:
-            checkpoint_path = f"./Models/moco_checkpoint_epoch_{epoch+1}.pth"
+            checkpoint_path = f"./Models/moco_{RUN}_checkpoint_epoch_{epoch+1}.pth"
             torch.save(
                 {
                     "epoch": epoch + 1,
@@ -171,12 +179,13 @@ def train_model(rank, world_size):
                 checkpoint_path,
             )
             print(f"Checkpoint saved to {checkpoint_path}")
+   
 
     # 6. Save final model and plot results (only on rank 0)
     if rank == 0:
         print("\nSaving final model...")
         os.makedirs("./Models", exist_ok=True)
-        torch.save(model.module.state_dict(), "./Models/mobilenet_v2_moco_pretrain.pth")
+        torch.save(model.module.state_dict(), f"./Models/mobilenet_v2_moco_{RUN}_pretrain.pth")
         print("Model saved successfully!")
 
         # Plot training curves
@@ -199,7 +208,7 @@ def train_model(rank, world_size):
         plt.grid(True)
 
         plt.tight_layout()
-        plt.savefig("./Models/moco_training_curves.png")
+        plt.savefig(f"./Models/moco_training_{RUN}_curves.png")
         print("Training curves saved to ./Models/moco_training_curves.png")
 
     cleanup()

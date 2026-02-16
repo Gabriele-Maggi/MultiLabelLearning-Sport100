@@ -86,7 +86,7 @@ def train_model(rank, world_size, args):
     DATA_DIR = "exam_dataset"
     NUM_CLASSES = 100
     PRETRAIN = False
-    MODEL_TYPE = "moco_long_"
+    MODEL_TYPE = "moco_added"
     # ========== Early Stopping Configuration ==========
     EARLY_STOPPING_PATIENCE = 10  # Stop if no improvement for 10 epochs
     best_val_acc = 0.0
@@ -104,16 +104,16 @@ def train_model(rank, world_size, args):
         print(f"TensorBoard logs will be saved to: {log_dir}")
 
     # 2. Model Setup
-    model = Model(num_classes=NUM_CLASSES, pretrained=PRETRAIN).to(rank)
+    # model = Model(num_classes=NUM_CLASSES, pretrained=PRETRAIN).to(rank)
 
     
-    moco_model = load_moco_model("./Models/moco_best_model.pth")
+    moco_model = load_moco_model("./Models/moco_mixdata_best_model.pth")
     model = create_downstream_moco_model(
         moco_model,
     ).to(rank)
-    """
-
     
+
+    """
     con_model = load_contrastive_model("./Models/mobilenet_v2_ssl_pretrain.pth")
     model = create_downstream_model(
         con_model,
@@ -168,8 +168,14 @@ def train_model(rank, world_size, args):
 
     criterion = nn.CrossEntropyLoss().to(rank)
     optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE)
-    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, "min")
-
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, 
+        mode="min", 
+        factor=0.5,       
+        patience=15,      
+        threshold=1e-4,  
+        cooldown=5      
+    )
     # Track metrics for plotting
     train_losses = []
     val_losses = []

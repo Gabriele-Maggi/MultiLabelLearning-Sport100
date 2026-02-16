@@ -43,8 +43,7 @@ class MoCoModel(nn.Module):
         self.register_buffer("queue_is_full", torch.tensor(False))
 
     def _build_encoder(self, pretrained, num_proj_hidden, out_dim):
-        weights = MobileNet_V2_Weights.DEFAULT if pretrained else None
-        mobilenet = mobilenet_v2(weights=weights)
+        mobilenet = mobilenet_v2(weights=None)
         backbone = mobilenet.features
         backbone_out_features = 1280
 
@@ -134,6 +133,9 @@ class MoCoModel(nn.Module):
         self._dequeue_and_enqueue(k)
 
         return logits, labels
+
+    def get_backbone(self):
+        return self.encoder_q[0], 1280 
 
     def get_features(self, x):
         """

@@ -344,7 +344,12 @@ def train_seg_class_model(rank, world_size):
         list(model.parameters()) + list(loss_fn.parameters()), lr=LEARNING_RATE
     )
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer, mode="min", patience=5, factor=0.5
+        optimizer, 
+        mode="min", 
+        factor=0.5,       
+        patience=15,      
+        threshold=1e-4,  
+        cooldown=5      
     )
 
     # Track metrics for plotting
