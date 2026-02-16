@@ -1,0 +1,69 @@
+Using device: cuda
+
+Starting comprehensive model evaluation...
+Clean test directory: exam_dataset/test
+Degraded test directory: exam_dataset/test_degradato
+Models directory: Models
+
+======================================================================
+Evaluating Baseline Model
+======================================================================
+Loading model from: Models/mobilenet_v2_baseline_full.pth
+  Evaluating on clean test set...
+  Clean Test Accuracy: 73.00%
+  Evaluating on degraded test set...
+  Degraded Test Accuracy: 50.80%
+
+======================================================================
+Evaluating MoCo Downstream Model
+======================================================================
+Loading model from: Models/mobilenet_v2_moco_added_full.pth
+  Evaluating on clean test set...
+  Clean Test Accuracy: 80.80%
+  Evaluating on degraded test set...
+  Degraded Test Accuracy: 61.60%
+
+======================================================================
+Evaluating Multi-Label Classifier Head Model
+======================================================================
+Loading model from: Models/multitask_model_four-heads_best_full.pth
+  Evaluating on clean test set...
+Loaded 500 samples with multitask labels
+  Clean Test Accuracy: 78.60%
+  Evaluating on degraded test set...
+Loaded 500 samples with multitask labels
+  Degraded Test Accuracy: 58.00%
+
+======================================================================
+Evaluating Multi-Label Attention Model
+======================================================================
+Loading model from: Models/multitask_model_attention_2_best_full.pth
+  Evaluating on clean test set...
+Loaded 500 samples with multitask labels
+  Clean Test Accuracy: 83.80%
+  Evaluating on degraded test set...
+Loaded 500 samples with multitask labels
+  Degraded Test Accuracy: 63.40%
+
+======================================================================
+Generating visualizations...
+======================================================================
+Saved: Visualization/comparison_side_by_side.png
+Saved: Visualization/comparison_robustness.png
+Saved: Visualization/comparison_performance_drop.png
+
+======================================================================
+SUMMARY TABLE
+======================================================================
+Model                Clean Accuracy       Degraded Accuracy    Drop           
+----------------------------------------------------------------------
+Baseline                        73.00%              50.80%       22.20%
+MoCo Downstream                 80.80%              61.60%       19.20%
+Multi-Label Classifier Head            78.60%              58.00%       20.60%
+Multi-Label Attention            83.80%              63.40%       20.40%
+======================================================================
+
+
+All visualizations saved to: Models/
+
+Evaluation complete!

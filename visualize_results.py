@@ -90,7 +90,7 @@ def collect_all_results(
 
         {
             "name": "Multi-Label Attention",
-            "path": f"{models_dir}/multitask_model_attention_best_full.pth",
+            "path": f"{models_dir}/multitask_model_attention_2_best_full.pth",
             "is_multitask": True,
             "attention": True
         },
