@@ -96,35 +96,22 @@ def collect_all_results(
         },
         {
             "name": "Multi-Label Classifier Head",
-            "path": f"{models_dir}/multitask_model_four-heads_best_full.pth",
+            "path": f"{models_dir}/FINAL-multitask_model_four-heads-Final_best_full.pth",
             "is_multitask": True,
             "attention": False,
             "is_seg_class": False
         },
         {
-            "name": "Multi-Label Attention 2",
-            "path": f"{models_dir}/multitask_model_attention_2_best_full.pth",
+            "name": "Multi-Label Attention",
+            "path": f"{models_dir}/FINAL-multitask_model_attention_6_best_full.pth",
             "is_multitask": True,
             "attention": True,
             "is_seg_class": False
         },
+
         {
-            "name": "Multi-Label Attention 3",
-            "path": f"{models_dir}/multitask_model_attention_2_best_full.pth",
-            "is_multitask": True,
-            "attention": True,
-            "is_seg_class": False
-        },
-        {
-            "name": "Multi-Label Attention 4",
-            "path": f"{models_dir}/multitask_model_attention_4_best_full.pth",
-            "is_multitask": True,
-            "attention": True,
-            "is_seg_class": False
-        },
-        {
-            "name": "Multi-Label Attention 5",
-            "path": f"{models_dir}/multitask_model_attention_6_best_full.pth",
+            "name": "Multi-Label Attention preprocessing",
+            "path": f"{models_dir}/FINAL-multitask_model_attention_6_prep_best_full.pth",
             "is_multitask": True,
             "attention": True,
             "is_seg_class": False

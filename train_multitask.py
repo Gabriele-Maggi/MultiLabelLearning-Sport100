@@ -154,11 +154,11 @@ def train_multitask_model(rank, world_size, attention_param=True):
     MAPPING_FILE = "./Artifacts/mapping.json"
     
     if attention_param:
-        TYPE = "attention_6"
+        TYPE = "attention_6_prep"
         ATTENTION = True
     else:
         print("Four head model")
-        TYPE = "four-heads_5"
+        TYPE = "four-heads-Final_prep"
         ATTENTION = False
 
     MODEL_PATH = f"./Models/multitask_model_{TYPE}.pth"
@@ -168,15 +168,15 @@ def train_multitask_model(rank, world_size, attention_param=True):
     # NEW: Early Stopping Configuration
     EARLY_STOPPING_PATIENCE = 20  # Stop if no improvement for this many epochs
     EARLY_STOPPING_MIN_DELTA = 0.001  # Minimum change to qualify as improvement
-    BEST_MODEL_PATH = f"./Models/multitask_model_{TYPE}_best.pth"
-    BEST_MODEL_PATH_F = f"./Models/multitask_model_{TYPE}_best_full.pth"
+    BEST_MODEL_PATH = f"./Models/FINAL-multitask_model_{TYPE}_best.pth"
+    BEST_MODEL_PATH_F = f"./Models/FINAL-multitask_model_{TYPE}_best_full.pth"
     BEST_LOSS_FN_PATH = f"./Models/loss_fn_{TYPE}_best.pth"
     
 
     # Task-specific settings
-    NUM_ENV_CLASSES = 5
-    NUM_OBJ_CLASSES = 5
-    NUM_TYPE_CLASSES = 5
+    NUM_ENV_CLASSES = 4
+    NUM_OBJ_CLASSES = 4
+    NUM_TYPE_CLASSES = 4
     NUM_FUSED_CLASSES = 100
     PRETRAIN = True
     LOAD_PRETRAIN = False
@@ -190,7 +190,7 @@ def train_multitask_model(rank, world_size, attention_param=True):
         print(f"TensorBoard logs will be saved to: {log_dir}")
 
     # 2. Model Setup
-    model_mt = MultiTaskWithFusionModel(
+    model = MultiTaskWithFusionModel(
         pretrained=PRETRAIN,
         num_env_classes=NUM_ENV_CLASSES,
         num_obj_classes=NUM_OBJ_CLASSES,
@@ -201,7 +201,11 @@ def train_multitask_model(rank, world_size, attention_param=True):
         use_attention_fusion=ATTENTION,
     )
 
-    model = PreprocessingWrapper(model_mt, load_pret="Models/multitask_model_attention_5_best.pth")
+    # state_dict = torch.load(BEST_MODEL_PATH, weights_only=False)
+    # model.load_state_dict(state_dict)
+    # print("Model loaded successfully!")
+
+    model = PreprocessingWrapper(model, load_pret="Models/FINAL-multitask_model_attention_6_best.pth")
     
     model = model.to(rank)
 

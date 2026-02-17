@@ -266,21 +266,21 @@ def train_seg_class_model(rank, world_size):
 
     # 1. Hyperparameters
     BATCH_SIZE = 128  # Smaller batch size for segmentation (memory intensive)
-    NUM_EPOCHS = 150
+    NUM_EPOCHS = 250
     LEARNING_RATE = 1e-3
     DATA_DIR = "exam_dataset"  # Update with your dataset path
     
     # Model paths
-    MODEL_PATH = "./Models/seg_class_model.pth"
-    MODEL_PATH_F = "./Models/seg_class_model_full.pth"
-    LOSS_FN_PATH = "./Models/seg_class_loss_fn.pth"
+    MODEL_PATH = "./Models/FINAL-seg_class_model.pth"
+    MODEL_PATH_F = "./Models/FINAL-seg_class_model_full.pth"
+    LOSS_FN_PATH = "./Models/FINAL-seg_class_loss_fn.pth"
 
     # Early Stopping Configuration
-    EARLY_STOPPING_PATIENCE = 15
-    EARLY_STOPPING_MIN_DELTA = 0.001
-    BEST_MODEL_PATH = "./Models/seg_class_model_best.pth"
-    BEST_MODEL_PATH_F = "./Models/seg_class_model_best_full.pth"
-    BEST_LOSS_FN_PATH = "./Models/seg_class_loss_fn_best.pth"
+    EARLY_STOPPING_PATIENCE = 30
+    EARLY_STOPPING_MIN_DELTA = 0.0005
+    BEST_MODEL_PATH = "./Models/FINAL-seg_class_model_best.pth"
+    BEST_MODEL_PATH_F = "./Models/FINAL-seg_class_model_best_full.pth"
+    BEST_LOSS_FN_PATH = "./Models/FINAL-seg_class_loss_fn_best.pth"
 
     # Task-specific settings
     NUM_SEG_CLASSES = 20  # e.g., Pascal VOC

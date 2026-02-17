@@ -9,10 +9,11 @@ from libs.model import *
 
 class SegmentationClassificationLoss(nn.Module):
     """Combined loss for segmentation and classification tasks"""
-    def __init__(self, num_classes_seg=19, num_classes_clf=100):
+    def __init__(self, num_classes_seg=19, num_classes_clf=100, imbalance_factor=1.0):
         super().__init__()
         self.num_classes_seg = num_classes_seg
         self.num_classes_clf = num_classes_clf
+        self.imbalance_factor = imbalance_factor  # ==== only: scale for seg/clf balance
         # Learnable uncertainty weights for 2 main tasks
         self.task_log_vars = nn.Parameter(torch.zeros(2))
 
@@ -27,28 +28,26 @@ class SegmentationClassificationLoss(nn.Module):
         Args:
             seg_logits: (B, num_classes_seg, H, W) - segmentation predictions
             clf_logits: (B, num_classes_clf) - classification predictions
-            seg_labels: (B, H, W) - segmentation ground truth
+            seg_labels: (B, H, W) - segmentation ground truth (0=background)
             clf_labels: (B,) - classification ground truth
         """
         # Compute raw losses
+        # ==== only: Use CrossEntropy with softmax (not sigmoid+Dice) for multi-class segmentation
+        # ==== only: Background is class 0, so NO ignore_index (unless you have explicit ignore label)
+        loss_seg = F.cross_entropy(seg_logits, seg_labels)  # ==== only: replaced dice_loss
         
-        num_classes = seg_logits.size(1) 
-        #counts = torch.bincount(seg_labels.view(-1), minlength=num_classes).float()
-        #class_weights = counts / sum(counts)
-        #class_weights = class_weights / class_weights.mean()
-        #print("Each class weights: ", class_weights)
-        
-        loss_seg = self.dice_loss(seg_logits, seg_labels, num_classes)
-
-        # loss_seg = F.cross_entropy(seg_logits, seg_labels, weight=class_weights)
         loss_clf = F.cross_entropy(clf_logits, clf_labels)
 
-        # Apply uncertainty weighting
-        precision_seg = 0.5 * torch.exp(-self.task_log_vars[0])
-        weighted_seg = precision_seg * loss_seg + 0.5 * self.task_log_vars[0]
+        # ==== only: Add imbalance scaling between tasks (seg often dominates due to pixel count)
+        loss_seg = loss_seg * self.imbalance_factor  # ==== only: scale segmentation loss
 
-        precision_clf = 0.5 * torch.exp(-self.task_log_vars[1])
-        weighted_clf = precision_clf * loss_clf + 0.5 * self.task_log_vars[1]
+        # ==== only: Corrected uncertainty weighting (Kendall et al. 2018)
+        # Precision = exp(-log_var); loss weighted by precision + regularization term
+        prec_seg = torch.exp(-self.task_log_vars[0])
+        weighted_seg = 0.5 * prec_seg * loss_seg + self.task_log_vars[0]  # ==== only: fixed formula
+
+        prec_clf = torch.exp(-self.task_log_vars[1])
+        weighted_clf = 0.5 * prec_clf * loss_clf + self.task_log_vars[1]  # ==== only: fixed formula
 
         total_loss = weighted_seg + weighted_clf
 
@@ -56,57 +55,42 @@ class SegmentationClassificationLoss(nn.Module):
             "total": total_loss.item(),
             "segmentation": loss_seg.item(),
             "classification": loss_clf.item(),
-            "w_seg": precision_seg.item(),
-            "w_clf": precision_clf.item(),
+            "w_seg": prec_seg.item(),
+            "w_clf": prec_clf.item(),
         }
 
         return total_loss, loss_dict
         
-    def dice_loss(self, pred, target, num_classes):
-        """
-        Simple Dice loss for multi-class segmentation
-        Args:
-            pred: (B, C, H, W) - logits
-            target: (B, H, W) - ground truth labels
-        """
-        # Convert logits to probabilities
-        # pred = F.softmax(pred, dim=1)
-        pred = torch.sigmoid(pred)
-        
-        # One-hot encode target
-        target_one_hot = F.one_hot(target, num_classes).permute(0, 3, 1, 2).float()
-        
-        # Flatten spatial dimensions
-        pred = pred.flatten(2)  # (B, C, H*W)
-        target_one_hot = target_one_hot.flatten(2)  # (B, C, H*W)
-        
-        # Compute Dice coefficient
-        intersection = (pred * target_one_hot).sum(dim=2)  # (B, C)
-        union = pred.sum(dim=2) + target_one_hot.sum(dim=2)  # (B, C)
-        
-        dice = (2.0 * intersection + 1e-7) / (union + 1e-7)
-        
-        # Average over classes and batch
-        return 1.0 - dice.mean()
-
+    # ==== only: dice_loss method REMOVED (incorrect for multi-class mutually-exclusive segmentation)
 
 
 class DecoderBlock(nn.Module):
     """Decoder block for segmentation head"""
     def __init__(self, in_channels, out_channels, skip_channels=0):
         super().__init__()
-        self.upsample = nn.ConvTranspose2d(
-            in_channels, 
-            out_channels, 
-            kernel_size=4, 
-            stride=2, 
-            padding=1
-        )
+        # ==== only: Replace ConvTranspose with Upsample+Conv to avoid checkerboard artifacts
+        self.upsample = nn.Sequential(
+            nn.Upsample(scale_factor=2, mode='bilinear', align_corners=False),  # ==== only
+            nn.Conv2d(in_channels, out_channels, 3, padding=1),  # ==== only
+            nn.BatchNorm2d(out_channels),  # ==== only
+            nn.ReLU(inplace=True)  # ==== only
+        )  # ==== only
         
         # Process concatenated features if skip connection exists
-        conv_in_channels = out_channels + skip_channels
+        # ==== only: FIX - after projection, skip always has 'out_channels', so concat = out_channels*2
+        conv_in_channels = out_channels * 2 if skip_channels > 0 else out_channels  # ==== only
+        
+        # ==== only: Add projection for skip channels if they don't match decoder channels
+        self.skip_proj = nn.Identity()
+        if skip_channels > 0 and skip_channels != out_channels:
+            self.skip_proj = nn.Sequential(  # ==== only
+                nn.Conv2d(skip_channels, out_channels, 1),  # ==== only
+                nn.BatchNorm2d(out_channels),  # ==== only
+                nn.ReLU(inplace=True)  # ==== only
+            )  # ==== only
+        
         self.conv = nn.Sequential(
-            nn.Conv2d(conv_in_channels, out_channels, 3, padding=1),
+            nn.Conv2d(conv_in_channels, out_channels, 3, padding=1),  # ==== now expects out_channels*2 if skip
             nn.BatchNorm2d(out_channels),
             nn.ReLU(inplace=True),
             nn.Conv2d(out_channels, out_channels, 3, padding=1),
@@ -117,9 +101,11 @@ class DecoderBlock(nn.Module):
     def forward(self, x, skip=None):
         x = self.upsample(x)
         if skip is not None:
-            # Match sizes if needed
-            # if x.shape[2:] != skip.shape[2:]:
-            #    x = F.interpolate(x, size=skip.shape[2:], mode='bilinear', align_corners=False)
+            # ==== only: Project skip to match decoder channels if needed
+            skip = self.skip_proj(skip)  # ==== only
+            # ==== only: Ensure spatial alignment (in case of rounding differences)
+            if x.shape[2:] != skip.shape[2:]:  # ==== only
+                skip = F.interpolate(skip, size=x.shape[2:], mode='bilinear', align_corners=False)  # ==== only
             x = torch.cat([x, skip], dim=1)
         x = self.conv(x)
         return x
@@ -156,7 +142,7 @@ class SegmentationHead(nn.Module):
             nn.Conv2d(decoder_channels[-1], decoder_channels[-1], 3, padding=1),
             nn.BatchNorm2d(decoder_channels[-1]),
             nn.ReLU(inplace=True),
-            nn.Conv2d(decoder_channels[-1], num_classes, 1)
+            nn.Conv2d(decoder_channels[-1], num_classes, 1)  # ==== only: outputs raw logits (no sigmoid/softmax)
         )
 
     def forward(self, features, skip_features=None):
@@ -165,7 +151,7 @@ class SegmentationHead(nn.Module):
             features: (B, C, H, W) - backbone features
             skip_features: list of (B, C_i, H_i, W_i) - skip connection features
         Returns:
-            seg_logits: (B, num_classes, H_out, W_out) - segmentation logits
+            seg_logits: (B, num_classes, H_out, W_out) - segmentation logits (raw, for CrossEntropy)
         """
         x = self.input_proj(features)
         
@@ -177,7 +163,7 @@ class SegmentationHead(nn.Module):
             skip = skip_features[i] if i < len(skip_features) else None
             x = decoder(x, skip)
         
-        # Final segmentation prediction
+        # Final segmentation prediction (raw logits)
         seg_logits = self.segmentation_head(x)
         
         return seg_logits
@@ -229,6 +215,7 @@ class MultiTask_Seg_Class(nn.Module):
         classification_hidden_dim: int = 256,
         decoder_channels: list = [512, 256, 128, 64, 32],
         dropout: float = 0.3,
+        seg_loss_scale: float = 1.0,  # ==== only: imbalance scaling factor
     ):
         super().__init__()
 
@@ -275,6 +262,9 @@ class MultiTask_Seg_Class(nn.Module):
             dropout=dropout,
         )
         
+        # ==== only: Loss imbalance scaling parameter
+        self.seg_loss_scale = seg_loss_scale  # ==== only
+        
         # Hook to extract intermediate features
         self.skip_features = []
         self._register_hooks()
@@ -310,7 +300,7 @@ class MultiTask_Seg_Class(nn.Module):
             return_features: whether to return intermediate features
             
         Returns:
-            seg_logits: (B, num_seg_classes, H', W') - segmentation predictions
+            seg_logits: (B, num_seg_classes, H', W') - segmentation predictions (raw logits)
             clf_logits: (B, num_clf_classes) - classification predictions
             features: (optional) intermediate features dict
         """
