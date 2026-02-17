@@ -119,10 +119,6 @@ class MultiTaskWithFusionModel(nn.Module):
             nn.BatchNorm1d(task_hidden_dim ), # // 2
         )
 
-        # self.up = False
-        # if use_preprocessing:
-        #    self.prep_pipeline = AdaptivePreprocessor()
-        #    self.up = True
 
         self.env_classifier = nn.Linear(task_hidden_dim, num_env_classes)
         self.obj_classifier = nn.Linear(task_hidden_dim, num_obj_classes)
@@ -161,9 +157,6 @@ class MultiTaskWithFusionModel(nn.Module):
         return self.base_model.get_validation_transforms()
 
     def forward(self, x, return_attention_weights=False):
-
-        # if self.up:
-        #     x = self.prep_pipeline(x)
 
         features = self.backbone(x)
         shared_repr = self.shared_fc(features) # <---

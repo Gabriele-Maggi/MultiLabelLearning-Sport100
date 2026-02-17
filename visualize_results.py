@@ -11,7 +11,6 @@ from sklearn.metrics import accuracy_score
 from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
 from tqdm import tqdm
-
 from libs import *
 
 
@@ -125,7 +124,7 @@ def collect_all_results(
         },
         {
             "name": "Multi-Label Attention 5",
-            "path": f"{models_dir}/multitask_model_attention_5_best_full.pth",
+            "path": f"{models_dir}/multitask_model_attention_6_best_full.pth",
             "is_multitask": True,
             "attention": True,
             "is_seg_class": False
@@ -170,10 +169,10 @@ def collect_all_results(
             # Handle segmentation model differently (state dict)
             if model_config["is_seg_class"]:
                 # Initialize the model architecture first
-                from libs.seg_class import MultiTask_Seg_Class
+                
                 model = MultiTask_Seg_Class(
-                    pretrained=False,  # Don't load pretrained backbone
-                    num_seg_classes=19,
+                    pretrained=True,
+                    num_seg_classes=20,
                     num_clf_classes=100,
                 )
                 # Load the state dict

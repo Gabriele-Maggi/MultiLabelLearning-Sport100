@@ -154,7 +154,7 @@ def train_multitask_model(rank, world_size, attention_param=True):
     MAPPING_FILE = "./Artifacts/mapping.json"
     
     if attention_param:
-        TYPE = "attention_5"
+        TYPE = "attention_6"
         ATTENTION = True
     else:
         print("Four head model")
@@ -179,6 +179,7 @@ def train_multitask_model(rank, world_size, attention_param=True):
     NUM_TYPE_CLASSES = 5
     NUM_FUSED_CLASSES = 100
     PRETRAIN = True
+    LOAD_PRETRAIN = False
 
     # TensorBoard setup (only on rank 0)
     writer = None
@@ -189,7 +190,7 @@ def train_multitask_model(rank, world_size, attention_param=True):
         print(f"TensorBoard logs will be saved to: {log_dir}")
 
     # 2. Model Setup
-    model = MultiTaskWithFusionModel(
+    model_mt = MultiTaskWithFusionModel(
         pretrained=PRETRAIN,
         num_env_classes=NUM_ENV_CLASSES,
         num_obj_classes=NUM_OBJ_CLASSES,
@@ -197,9 +198,13 @@ def train_multitask_model(rank, world_size, attention_param=True):
         num_fused_classes=NUM_FUSED_CLASSES,
         shared_hidden_dim=512,
         dropout=0.3,
-
         use_attention_fusion=ATTENTION,
-    ).to(rank)
+    )
+
+    model = PreprocessingWrapper(model_mt, load_pret="Models/multitask_model_attention_5_best.pth")
+    
+    model = model.to(rank)
+
 
     if rank == 0:
         summary(model, (1, 3, 224, 224))

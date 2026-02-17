@@ -112,7 +112,7 @@ def visualize_segmentation(model, image_path, num_classes=20):
     rgb_img_uint8 = (rgb_img * 255).astype(np.uint8)
     blended = cv2.addWeighted(rgb_img_uint8, 0.6, colored_mask, 0.4, 0)
     
-    return rgb_img_uint8, colored_mask, blended, seg_pred
+    return original_img, colored_mask, blended, seg_pred
 
 
 def load_model(checkpoint_path):
@@ -132,7 +132,7 @@ def create_comprehensive_visualization(model, image_path, num_classes=20):
     gradcam_clf = visualize_gradcam(model, image_path, output_type='classification')
     
     # Get GradCAM for segmentation (optional - shows what influences seg predictions)
-    gradcam_seg = visualize_gradcam(model, image_path, output_type='segmentation')
+    gradcam_seg = None # visualize_gradcam(model, image_path, output_type='segmentation')
     
     # Create figure
     fig, axes = plt.subplots(2, 3, figsize=(15, 10))
@@ -183,7 +183,7 @@ def create_comprehensive_visualization(model, image_path, num_classes=20):
 if __name__ == "__main__":
     
     # Configuration
-    MODEL_PATH = "Models/seg_class_model_best_full.pth"
+    MODEL_PATH = "Models/seg_class_model_best.pth"
     NUM_SEG_CLASSES = 20  # Update based on your dataset
     OUTPUT_DIR = "./Visualization"
     
@@ -192,7 +192,14 @@ if __name__ == "__main__":
     
     # Load model
     print(f"Loading model from: {MODEL_PATH}")
-    model = load_model(MODEL_PATH)
+    model = MultiTask_Seg_Class(
+                pretrained=True,
+                num_seg_classes=20,
+                num_clf_classes=100,
+            )
+            # Load the state dict
+    state_dict = torch.load(MODEL_PATH, weights_only=False)
+    model.load_state_dict(state_dict)
     print("Model loaded successfully!")
     
     # Test images

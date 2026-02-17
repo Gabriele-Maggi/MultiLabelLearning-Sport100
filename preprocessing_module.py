@@ -16,78 +16,87 @@ from glob import glob
 import torchvision.transforms.functional as F_t
 
 class AdaptivePreprocessor(nn.Module):
-    def __init__(self, threshold_noise=0.002, threshold_solar=8.0, threshold_poster=15):
+    def __init__(self, threshold_noise=0.002, threshold_solar=8.0, threshold_poster=15, bloom_strength=0.3):
         super().__init__()
-        self.tn = threshold_noise  # Laplacian StdDev threshold
-        self.ts = threshold_solar  # Extreme/Middle ratio threshold
-        self.tp = threshold_poster # Unique intensity level threshold (approx)
+        # Thresholds
+        self.tn = threshold_noise
+        self.ts = threshold_solar
+        self.tp = threshold_poster
+        
+        self._lap_kernel = None
     
-    @torch.no_grad()
+    def _get_lap_kernel(self, device):
+        """Lazy initialization of Laplacian kernel on correct device"""
+        if self._lap_kernel is None or self._lap_kernel.device != device:
+            self._lap_kernel = torch.tensor(
+                [[[[0, 1, 0], [1, -4, 1], [0, 1, 0]]]], 
+                dtype=torch.float32, 
+                device=device
+            )
+        return self._lap_kernel
+    
     def get_metrics(self, x):
         SIZE = 96
-        # Downsample for speed (e.g., to 64x64)
         x_small = F.interpolate(x, size=(SIZE, SIZE), mode='bilinear', align_corners=False)
         
-        # 1. Noise Metric (Laplacian Std)
-        lap_kernel = torch.tensor([[[[0, 1, 0], [1, -4, 1], [0, 1, 0]]]], device=x.device).float()
+        # 1. Noise Metric (Laplacian Std) - get kernel on correct device
+        lap_kernel = self._get_lap_kernel(x.device)
         lap_feat = F.conv2d(x_small.mean(dim=1, keepdim=True), lap_kernel, padding=1)
         noise_score = lap_feat.std()
 
-        # 2. Solarization Metric (Histogram extremes)
-        # Ratio of pixels at <0.1 or >0.9 vs the middle 0.4-0.6
         extremes = ((x_small < 0.1) | (x_small > 0.9)).float().mean()
         middle = ((x_small > 0.4) & (x_small < 0.6)).float().mean()
+        solar_score = extremes / (middle + 1e-6) if middle > 0.01 else torch.tensor(0.0, device=x.device)
 
-        # Avoid division by zero: if middle is 0, we can't score it (Score = 0)
-        solar_score = extremes / (middle + 1e-6) if middle > 0.01 else 0.0
-
-        # 3. Posterization Metric (Intensity Diversity)
-        # Flatten and count unique bins (using a 32-bin histogram for speed)
-        hist = torch.histc(x_small, bins=32, min=0, max=1)
+        hist = torch.histc(x_small.flatten(), bins=32, min=0, max=1)
         poster_score = (hist > 0).float().sum()
 
-        # 4. Color Balance (Channel Means)
-        c_means = x_small.mean(dim=(2, 3)) # Shape [Batch, Channels]
+        c_means = x_small.mean(dim=(2, 3))
         
-        return noise_score, solar_score, poster_score, c_means
+        return noise_score, solar_score, poster_score, c_means, calculate_blooming_score(x)
 
+    def calculate_blooming_score(img, threshold_val=0.7, halo_width=10):
+        # 2. Identify the Light Source (The bright pixels)
+        # Pixels above the threshold are considered the 'source'
+        _, source_mask = cv2.threshold(img, threshold_val, 1, cv2.THRESH_BINARY)
+        source_pixels = img[source_mask > 0]
+        # If no bright pixels are found, the score is 0 (not scored/no bloom)
+        if source_pixels.size == 0:
+            return 0.0
+        avg_source_luminance = np.mean(source_pixels)
+        # 3. Identify the Halo Zone
+        # Dilate the source mask to create a surrounding area
+        kernel = np.ones((halo_width, halo_width), np.uint8)
+        dilated_mask = cv2.dilate(source_mask, kernel, iterations=2)
+        # Subtract the source from the dilated area to get ONLY the halo
+        halo_mask = cv2.subtract(dilated_mask, source_mask)
+        halo_pixels = img[halo_mask > 0]
+        # 4. Calculate the Score
+        if halo_pixels.size == 0:
+            return 0.0
+        avg_halo_luminance = np.mean(halo_pixels)
+        # Simple Ratio: (Halo Brightness / Source Brightness) 
+        blooming_score = (avg_halo_luminance / avg_source_luminance) 
+        return blooming_score
 
-        
-    @torch.no_grad()
+    # Rest of the methods remain the same
     def remove_bloom(self, x, strength=0.3):
-        # Use a large kernel to capture the "glow"
         glow = F_t.gaussian_blur(x, kernel_size=(15, 15), sigma=(5.0, 5.0))
-        # Subtract the glow from the original
         x = x + strength * (x - glow)
         return torch.clamp(x, 0, 1)
 
     def forward(self, x):
-        # Ensure x is in [0, 1] range
-        n_score, s_score, p_score, c_means = self.get_metrics(x)
+        x = torch.clamp(x, 0, 1)
+        n_score, s_score, p_score, c_means, blooming = self.get_metrics(x)
 
-        # Apply Corrections based on thresholds
-        # Note: If a score is 0, it is 'Not Scored' and we skip correction
-        
-        # A. Denoise
-        # if n_score > self.tn:
-        #    x = F.avg_pool2d(x, kernel_size=3, stride=1, padding=1)
-            
-        # B. Solarization (Undo the flip)
-        # if s_score > 9999999999:
-        #    if x.mean() > 0.2 and x.mean() < 0.8: 
-        #        x = torch.where(x > 0.5, 1.0 - x, x)
+        if blooming > 0.4
+            x = self.remove_bloom(x, strength=self.bloom_strength)
 
-
-        # Use a large kernel to capture the "glow"
-        x = self.remove_bloom(x, strength=0.3)
-
-        # C. Posterization (Apply light blur to hide banding)
         if p_score > 0 and p_score < self.tp:
             x = F_t.gaussian_blur(x, kernel_size=(3, 3), sigma=(0.5, 0.5))
 
-        # D. Color Balance (Simple Gray World scaling)
-        avg_gray = c_means.mean(dim=1, keepdim=True) # Mean of all channels
-        if avg_gray > 0:
+        avg_gray = c_means.mean(dim=1, keepdim=True)
+        if (avg_gray > 0).any():
             scale = avg_gray / (c_means + 1e-6)
             x = x * scale.view(-1, 3, 1, 1)
 
