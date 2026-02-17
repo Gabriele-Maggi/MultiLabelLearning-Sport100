@@ -5,7 +5,9 @@ from torchvision.models import MobileNet_V2_Weights, mobilenet_v2
 
 from .contrastive_model import *
 
-
+import random
+from PIL import Image, ImageFilter
+    
 class Model(nn.Module):
     def __init__(self, num_classes=100, pretrained=False):
         """
@@ -45,7 +47,7 @@ class Model(nn.Module):
     def get_training_transforms(self):
         """
         Returns augmented transforms for training.
-        Includes the base preprocessing + data augmentation techniques.
+        Includes base preprocessing, color jitters, and pixel-level distortions.
         """
         train_transform = transforms.Compose(
             [
@@ -56,20 +58,23 @@ class Model(nn.Module):
                 transforms.ColorJitter(
                     brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1
                 ),
+                # transforms.RandomSolarize(threshold=128, p=0.2),
+                transforms.RandomPosterize(bits=4, p=0.2),
+                RandomBloom(p=0.3, radius=3, alpha=0.5),
                 transforms.RandomAffine(
                     degrees=0, translate=(0.1, 0.1), scale=(0.9, 1.1)
                 ),
                 transforms.ToTensor(),
                 transforms.Normalize(
-                    mean=[0.485, 0.456, 0.406],  # ImageNet mean
-                    std=[0.229, 0.224, 0.225],  # ImageNet std
+                    mean=[0.485, 0.456, 0.406], 
+                    std=[0.229, 0.224, 0.225],  
                 ),
                 transforms.RandomErasing(p=0.3, scale=(0.02, 0.15)),
             ]
         )
-
         return train_transform
 
+    
     def get_validation_transforms(self):
         """
         Returns transforms for validation/testing (no augmentation).
@@ -104,3 +109,32 @@ def load_model(model_base, checkpoint_path, device="cpu", pretrained_backbone=Fa
     model.load_state_dict(state_dict)
 
     return model
+
+
+
+class RandomBloom(object):
+    """
+    Applies a bloom/glow effect by blending the original image with 
+    a blurred version of itself.
+    
+    Args:
+        p (float): Probability of applying the transform.
+        radius (int): Radius of the Gaussian blur (controls the 'spread' of the bloom).
+        alpha (float): Intensity of the bloom (0.0 to 1.0). 
+                       Higher values = more glow, less sharpness.
+    """
+    def __init__(self, p=0.3, radius=3, alpha=0.4):
+        self.p = p
+        self.radius = radius
+        self.alpha = alpha
+
+    def __call__(self, img):
+        if random.random() < self.p:
+            # Create a blurred version of the image (the "glow")
+            glow = img.filter(ImageFilter.GaussianBlur(self.radius))
+            
+            # Blend the original image with the glow
+            # alpha determines how much of the "glow" is mixed in
+            return Image.blend(img, glow, self.alpha)
+        return img
+    

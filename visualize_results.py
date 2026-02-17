@@ -15,7 +15,7 @@ from tqdm import tqdm
 from libs import *
 
 
-def evaluate_on_testset(model, test_dir, device, batch_size=128, is_multitask=False):
+def evaluate_on_testset(model, test_dir, device, batch_size=128, is_multitask=False, is_seg_class=False):
     """Evaluate model on a test directory"""
     model.eval()
 
@@ -23,7 +23,11 @@ def evaluate_on_testset(model, test_dir, device, batch_size=128, is_multitask=Fa
     transform = Model().get_validation_transforms()
 
     # Load dataset
-    if is_multitask:
+    if is_seg_class:
+        # For segmentation + classification model, we only care about classification accuracy
+        base_dataset = datasets.ImageFolder(root=test_dir)
+        test_dataset = SegmentationDataset(base_dataset, transform)
+    elif is_multitask:
         base_dataset = datasets.ImageFolder(root=test_dir)
         test_dataset = MultiTaskDataset(base_dataset, transform)         
     else:
@@ -42,7 +46,13 @@ def evaluate_on_testset(model, test_dir, device, batch_size=128, is_multitask=Fa
 
     with torch.no_grad():
         for batch in tqdm(test_loader, desc="Evaluating", leave=False):
-            if is_multitask:
+            if is_seg_class:
+                images, seg_labels, clf_labels = batch
+                labels = clf_labels  # Use classification labels
+                images = images.to(device)
+                labels = labels.to(device)
+                _, outputs = model(images)  # Get classification output
+            elif is_multitask:
                 images, env_labels, obj_labels, type_labels, fused_labels = batch
                 labels = fused_labels  # Use fused labels for accuracy
                 images = images.to(device)
@@ -74,27 +84,60 @@ def collect_all_results(
         {
             "name": "Baseline",
             "path": f"{models_dir}/mobilenet_v2_baseline_full.pth",
-            "is_multitask": False, "attention": False
+            "is_multitask": False, 
+            "attention": False,
+            "is_seg_class": False
         },
         {
             "name": "MoCo Downstream",
             "path": f"{models_dir}/mobilenet_v2_moco_added_full.pth",
-            "is_multitask": False, "attention": False
+            "is_multitask": False, 
+            "attention": False,
+            "is_seg_class": False
         },
         {
             "name": "Multi-Label Classifier Head",
             "path": f"{models_dir}/multitask_model_four-heads_best_full.pth",
             "is_multitask": True,
-            "attention": False
+            "attention": False,
+            "is_seg_class": False
+        },
+        {
+            "name": "Multi-Label Attention 2",
+            "path": f"{models_dir}/multitask_model_attention_2_best_full.pth",
+            "is_multitask": True,
+            "attention": True,
+            "is_seg_class": False
+        },
+        {
+            "name": "Multi-Label Attention 3",
+            "path": f"{models_dir}/multitask_model_attention_2_best_full.pth",
+            "is_multitask": True,
+            "attention": True,
+            "is_seg_class": False
+        },
+        {
+            "name": "Multi-Label Attention 4",
+            "path": f"{models_dir}/multitask_model_attention_4_best_full.pth",
+            "is_multitask": True,
+            "attention": True,
+            "is_seg_class": False
+        },
+        {
+            "name": "Multi-Label Attention 5",
+            "path": f"{models_dir}/multitask_model_attention_5_best_full.pth",
+            "is_multitask": True,
+            "attention": True,
+            "is_seg_class": False
         },
 
         {
-            "name": "Multi-Label Attention",
-            "path": f"{models_dir}/multitask_model_attention_2_best_full.pth",
-            "is_multitask": True,
-            "attention": True
+            "name": "Seg+Class Model",
+            "path": f"{models_dir}/seg_class_model_best.pth",
+            "is_multitask": False,
+            "attention": False,
+            "is_seg_class": True
         },
-
     ]
 
     for model_config in models_config:
@@ -107,13 +150,11 @@ def collect_all_results(
         # Check if model file exists
         if not os.path.exists(model_config["path"]):
             print(f"Warning: Model file not found: {model_config['path']}")
-            print("Generating random accuracy values for demonstration...")
+            print("Generating false accuracy values for demonstration...")
 
-            # Generate realistic random values
-            # Clean accuracy between 70-95%
-            clean_acc = np.random.uniform(70, 95)
-            # Degraded accuracy is lower, between 50-85%
-            degraded_acc = np.random.uniform(50, min(85, clean_acc - 5))
+            # Generate fake values
+            clean_acc = 0
+            degraded_acc = 0
 
             results["clean_accuracy"].append(clean_acc)
             results["degraded_accuracy"].append(degraded_acc)
@@ -125,9 +166,25 @@ def collect_all_results(
         # Load model
         try:
             print(f"Loading model from: {model_config['path']}")
-            model = torch.load(
-                model_config["path"], map_location=device, weights_only=False
-            )
+            
+            # Handle segmentation model differently (state dict)
+            if model_config["is_seg_class"]:
+                # Initialize the model architecture first
+                from libs.seg_class import MultiTask_Seg_Class
+                model = MultiTask_Seg_Class(
+                    pretrained=False,  # Don't load pretrained backbone
+                    num_seg_classes=19,
+                    num_clf_classes=100,
+                )
+                # Load the state dict
+                state_dict = torch.load(model_config["path"], map_location=device, weights_only=False)
+                model.load_state_dict(state_dict)
+            else:
+                # Other models are saved as complete objects
+                model = torch.load(
+                    model_config["path"], map_location=device, weights_only=False
+                )
+            
             model.to(device)
             model.eval()
 
@@ -139,6 +196,7 @@ def collect_all_results(
                 device,
                 batch_size=batch_size,
                 is_multitask=model_config["is_multitask"],
+                is_seg_class=model_config["is_seg_class"],
             )
             results["clean_accuracy"].append(clean_acc)
             print(f"  Clean Test Accuracy: {clean_acc:.2f}%")
@@ -151,6 +209,7 @@ def collect_all_results(
                 device,
                 batch_size=batch_size,
                 is_multitask=model_config["is_multitask"],
+                is_seg_class=model_config["is_seg_class"],
             )
             results["degraded_accuracy"].append(degraded_acc)
             print(f"  Degraded Test Accuracy: {degraded_acc:.2f}%")
@@ -188,8 +247,20 @@ def plot_comparison_results(results, save_dir):
     plt.rcParams["font.size"] = 11
     plt.rcParams["font.weight"] = "normal"
 
-    colors_models = ["#2ecc71", "#3498db", "#e74c3c", "#f39c12", "#9b59b6"]
-
+    # colors_models = ["#2ecc71", "#3498db", "#e74c3c", "#f39c12", "#9b59b6"]
+    # The expanded "Flat UI" palette
+    colors_models = [
+        "#2ecc71", # Emerald (Original)
+        "#1abc9c", # Turquoise (New)
+        "#3498db", # Peter River Blue (Original)
+        "#9b59b6", # Amethyst Purple (Original)
+        "#34495e", # Wet Asphalt Navy (New)
+        "#95a5a6", # Concrete Gray (New)
+        "#f1c40f", # Sunflower Yellow (New)
+        "#f39c12", # Orange (Original)
+        "#e74c3c", # Alizarin Red (Original)
+        "#d35400"  # Pumpkin Deep Orange (New)
+    ]
     # 2. Side-by-side comparison
     fig, axes = plt.subplots(1, 2, figsize=(14, 6))
 
@@ -220,7 +291,7 @@ def plot_comparison_results(results, save_dir):
     axes[0].set_ylabel("Accuracy (%)", fontsize=13, fontweight="bold")
     axes[0].set_title("Clean Test Set", fontsize=14, fontweight="bold", pad=15)
     axes[0].set_xticks(x_pos)
-    axes[0].set_xticklabels(results["models"], fontsize=11)
+    axes[0].set_xticklabels(results["models"], fontsize=11, rotation=15, ha='right')
     axes[0].set_ylim([0, 105])
     axes[0].grid(axis="y", alpha=0.3)
 
@@ -250,7 +321,7 @@ def plot_comparison_results(results, save_dir):
     axes[1].set_ylabel("Accuracy (%)", fontsize=13, fontweight="bold")
     axes[1].set_title("Degraded Test Set", fontsize=14, fontweight="bold", pad=15)
     axes[1].set_xticks(x_pos)
-    axes[1].set_xticklabels(results["models"], fontsize=11)
+    axes[1].set_xticklabels(results["models"], fontsize=11, rotation=15, ha='right')
     axes[1].set_ylim([0, 105])
     axes[1].grid(axis="y", alpha=0.3)
 
@@ -261,7 +332,7 @@ def plot_comparison_results(results, save_dir):
     print(f"Saved: {save_dir}/comparison_side_by_side.png")
 
     # 3. Line plot showing performance drop
-    fig, ax = plt.subplots(figsize=(10, 6))
+    fig, ax = plt.subplots(figsize=(12, 6))
 
     for idx, model_name in enumerate(results["models"]):
         accuracies = [results["clean_accuracy"][idx], results["degraded_accuracy"][idx]]
@@ -302,7 +373,7 @@ def plot_comparison_results(results, save_dir):
     print(f"Saved: {save_dir}/comparison_robustness.png")
 
     # 4. Performance drop (absolute difference)
-    fig, ax = plt.subplots(figsize=(10, 6))
+    fig, ax = plt.subplots(figsize=(12, 6))
 
     x_pos = np.arange(len(results["models"]))
     drops = [
@@ -337,7 +408,7 @@ def plot_comparison_results(results, save_dir):
         "Performance Drop: Clean → Degraded", fontsize=16, fontweight="bold", pad=20
     )
     ax.set_xticks(x_pos)
-    ax.set_xticklabels(results["models"], fontsize=12)
+    ax.set_xticklabels(results["models"], fontsize=12, rotation=15, ha='right')
     ax.grid(axis="y", alpha=0.3)
     ax.axhline(y=0, color="black", linestyle="-", linewidth=0.8)
 
@@ -353,13 +424,13 @@ def plot_comparison_results(results, save_dir):
     print("SUMMARY TABLE")
     print("=" * 70)
     print(
-        f"{'Model':<20} {'Clean Accuracy':<20} {'Degraded Accuracy':<20} {'Drop':<15}"
+        f"{'Model':<25} {'Clean Accuracy':<20} {'Degraded Accuracy':<20} {'Drop':<15}"
     )
     print("-" * 70)
     for idx, model_name in enumerate(results["models"]):
         drop = results["clean_accuracy"][idx] - results["degraded_accuracy"][idx]
         print(
-            f"{model_name:<20} {results['clean_accuracy'][idx]:>16.2f}% "
+            f"{model_name:<25} {results['clean_accuracy'][idx]:>16.2f}% "
             f"{results['degraded_accuracy'][idx]:>18.2f}% {drop:>11.2f}%"
         )
     print("=" * 70 + "\n")
@@ -398,7 +469,7 @@ def main():
         print("Generating visualizations...")
         print(f"{'=' * 70}")
         plot_comparison_results(results, SAVE_DIR)
-        print(f"\nAll visualizations saved to: {MODELS_DIR}/")
+        print(f"\nAll visualizations saved to: {SAVE_DIR}/")
     else:
         print("\nNo models were successfully evaluated.")
 

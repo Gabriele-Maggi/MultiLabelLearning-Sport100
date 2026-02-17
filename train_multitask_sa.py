@@ -464,7 +464,7 @@ def train_seg_class_model(rank, world_size):
                 _loss = loss_fn.module if hasattr(loss_fn, 'module') else loss_fn
 
                 torch.save(_model.state_dict(), BEST_MODEL_PATH)
-                torch.save(_model, BEST_MODEL_PATH_F)
+                # torch.save(_model, BEST_MODEL_PATH_F)
                 torch.save(_loss.state_dict(), BEST_LOSS_FN_PATH)
                 
                 print(f"   ✓ Best model saved successfully!\n")

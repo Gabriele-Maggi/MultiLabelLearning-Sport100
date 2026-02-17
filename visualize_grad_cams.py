@@ -61,13 +61,14 @@ def load_model(checkpoint_path):
 # Main visualization
 if __name__ == "__main__":
     # Load model
-    model = load_model("Models/multitask_model_attention_2_best_full.pth")
+    model = load_model("Models/multitask_model_attention_3_best_full.pth")
     
     # Test images
     test_images = [
     'exam_dataset/test/wheelchair racing/3.jpg',
     'exam_dataset/test/swimming/4.jpg',
-    'exam_dataset/test/bike polo/5.jpg'
+    'exam_dataset/test/bike polo/5.jpg',
+    'exam_dataset/train/bull riding/002.jpg',
     ]
 
     tasks = ['env', 'obj', 'type', 'fused']

@@ -14,7 +14,7 @@ from torch.utils.data.distributed import DistributedSampler
 from torchinfo import summary
 from torchvision import datasets
 from tqdm import tqdm
-
+from torch.utils.data import ConcatDataset
 
 def train_model(rank, world_size):
     setup(rank, world_size)
@@ -35,12 +35,15 @@ def train_model(rank, world_size):
 
     model = DDP(model, device_ids=[rank])
     # transform = model.module.get_preprocessing()
+
     # 3. Data Preparation with DistributedSampler
-    train_dataset = datasets.ImageFolder(root=f"{DATA_DIR}/train")
+    folders = [f"{DATA_DIR}/train", f"pretrain_dataset/human-rec-dataset/train"]
+    datasets_list = [datasets.ImageFolder(root=folder) for folder in folders]
+    combined_dataset = ConcatDataset(datasets_list)
 
     train_loader, train_sampler = create_ddp_loaders(
         ContrastiveDataset,
-        train_dataset,
+        combined_dataset,
         model.module.get_contrastive_transforms(),
         BATCH_SIZE,
     )
@@ -75,6 +78,8 @@ def train_model(rank, world_size):
                 img2.to(rank, non_blocking=True),
             )
 
+            img1, img2 = global_batch_shuffle_moco(img1, img2)
+
             batch_size = img1.size(0)
             optimizer.zero_grad(set_to_none=True)
 
@@ -108,7 +113,7 @@ def train_model(rank, world_size):
     # 6 Save model and plot results (only on rank 0)
     if rank == 0:
         print("Saving model...")
-        torch.save(model.module.state_dict(), "./Models/mobilenet_v2_ssl_pretrain.pth")
+        torch.save(model.module.state_dict(), "./Models/mobilenet_v2_simclr_pretrain.pth")
         print("Model saved successfully!")
 
     cleanup()

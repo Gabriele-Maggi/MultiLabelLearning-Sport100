@@ -154,11 +154,11 @@ def train_multitask_model(rank, world_size, attention_param=True):
     MAPPING_FILE = "./Artifacts/mapping.json"
     
     if attention_param:
-        TYPE = "attention_2"
+        TYPE = "attention_5"
         ATTENTION = True
     else:
         print("Four head model")
-        TYPE = "four-heads"
+        TYPE = "four-heads_5"
         ATTENTION = False
 
     MODEL_PATH = f"./Models/multitask_model_{TYPE}.pth"
@@ -176,7 +176,7 @@ def train_multitask_model(rank, world_size, attention_param=True):
     # Task-specific settings
     NUM_ENV_CLASSES = 5
     NUM_OBJ_CLASSES = 5
-    NUM_TYPE_CLASSES = 2
+    NUM_TYPE_CLASSES = 5
     NUM_FUSED_CLASSES = 100
     PRETRAIN = True
 
@@ -197,6 +197,7 @@ def train_multitask_model(rank, world_size, attention_param=True):
         num_fused_classes=NUM_FUSED_CLASSES,
         shared_hidden_dim=512,
         dropout=0.3,
+
         use_attention_fusion=ATTENTION,
     ).to(rank)
 

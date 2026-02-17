@@ -74,6 +74,7 @@ class MultiTaskWithFusionModel(nn.Module):
         shared_hidden_dim: int = 512,
         task_hidden_dim: int = 256,
         dropout: float = 0.3,
+        use_preprocessing = False,
         use_attention_fusion: bool = True,
     ):
         super(MultiTaskWithFusionModel, self).__init__()
@@ -112,22 +113,26 @@ class MultiTaskWithFusionModel(nn.Module):
         )
 
         self.type_features = nn.Sequential(
-            nn.Linear(shared_hidden_dim, task_hidden_dim // 2),
-            nn.ReLU(),
+            nn.Linear(shared_hidden_dim, task_hidden_dim ), # // 2
+            nn.ReLU(), #
             nn.Dropout(dropout),
-            nn.BatchNorm1d(task_hidden_dim // 2),
+            nn.BatchNorm1d(task_hidden_dim ), # // 2
         )
 
+        # self.up = False
+        # if use_preprocessing:
+        #    self.prep_pipeline = AdaptivePreprocessor()
+        #    self.up = True
 
         self.env_classifier = nn.Linear(task_hidden_dim, num_env_classes)
         self.obj_classifier = nn.Linear(task_hidden_dim, num_obj_classes)
-        self.type_classifier = nn.Linear(task_hidden_dim // 2, num_type_classes)
+        self.type_classifier = nn.Linear(task_hidden_dim, num_type_classes) # // 2
 
         if self.use_attention_fusion:
             self.fusion_attention = TaskAttentionFusion(
                 env_dim=task_hidden_dim,
                 obj_dim=task_hidden_dim,
-                type_dim=task_hidden_dim // 2,
+                type_dim=task_hidden_dim,  # // 2
                 hidden_dim=task_hidden_dim,
                 num_heads=8,
             )
@@ -156,6 +161,10 @@ class MultiTaskWithFusionModel(nn.Module):
         return self.base_model.get_validation_transforms()
 
     def forward(self, x, return_attention_weights=False):
+
+        # if self.up:
+        #     x = self.prep_pipeline(x)
+
         features = self.backbone(x)
         shared_repr = self.shared_fc(features) # <---
 
@@ -283,3 +292,5 @@ class TaskAttentionFusion(nn.Module):
         fused_repr = self.norm(encoded[:, 0])  # (batch, hidden_dim)
 
         return fused_repr, encoded
+
+

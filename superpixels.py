@@ -9,9 +9,11 @@ import cv2
 import matplotlib.pyplot as plt
 import numpy as np
 from skimage.segmentation import mark_boundaries, slic
-from sklearn.cluster import AgglomerativeClustering, KMeans
+from sklearn.cluster import AgglomerativeClustering, KMeans, DBSCAN
 from sklearn.preprocessing import StandardScaler
 
+import numpy as np
+from skimage.feature import local_binary_pattern
 
 class SuperpixelSegmenter:
     """
@@ -44,78 +46,203 @@ class SuperpixelSegmenter:
         # Convert to LAB color space for better perceptual uniformity
         image_lab = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
 
-        labels = slic(image_lab, n_segments=20, compactness=10.0, sigma=1)
+        labels = slic(image_lab, n_segments=self.n_segments, compactness=self.compactness, sigma=self.sigma)
 
         return labels
+
 
     def extract_superpixel_features(
         self, image: np.ndarray, labels: np.ndarray
     ) -> np.ndarray:
         """
         Extract handcrafted features for each superpixel.
-
         Features include:
-        - Mean color in RGB
-        - Color standard deviation
-        - Texture features (using Local Binary Pattern concept)
+        - HSV color histogram (for color matching)
+        - LBP (Local Binary Pattern) for texture
+        - Laws texture energy features
         - Position features (centroid)
         - Size (number of pixels)
-
+        
         Args:
             image: Input image (BGR format)
             labels: Superpixel label array
-
+            
         Returns:
             features: Feature matrix (n_superpixels, n_features)
         """
         n_superpixels = np.max(labels) + 1
         features_list = []
-
-        # Convert to RGB for feature extraction
-        image_rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+        
+        # Convert to different color spaces
+        image_hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
         image_gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-
+        
+        # Compute LBP for entire image (radius=1, n_points=8)
+        lbp_image = local_binary_pattern(image_gray, P=8, R=1, method='uniform')
+        
+        # Compute Laws texture features for entire image
+        laws_features = self._compute_laws_features(image_gray)
+        
         for sp_id in range(n_superpixels):
             mask = labels == sp_id
-
+            
             # Skip if superpixel is empty
             if not np.any(mask):
                 continue
-
-            # Color features
-            sp_pixels = image_rgb[mask]
-            color_mean = np.mean(sp_pixels, axis=0)
-            color_std = np.std(sp_pixels, axis=0)
-
-            # Texture features (simplified LBP-like)
-            sp_gray_pixels = image_gray[mask]
-            texture_mean = np.mean(sp_gray_pixels)
-            texture_std = np.std(sp_gray_pixels)
-
-            # Position features (normalized centroid)
+            
+            # 1. HSV Color Histogram Features
+            hsv_hist = self._compute_hsv_histogram(image_hsv, mask)
+            
+            # 2. LBP Texture Features
+            lbp_hist = self._compute_lbp_histogram(lbp_image, mask)
+            
+            # 3. Laws Texture Features
+            laws_vector = self._extract_laws_features(laws_features, mask)
+            
+            # 4. Position features (normalized centroid)
             coords = np.argwhere(mask)
             centroid_y = np.mean(coords[:, 0]) / image.shape[0]
             centroid_x = np.mean(coords[:, 1]) / image.shape[1]
-
-            # Size feature (normalized)
+            
+            # 5. Size feature (normalized)
             size = np.sum(mask) / (image.shape[0] * image.shape[1])
-
+            
             # Combine all features
-            feature_vector = np.concatenate(
-                [
-                    color_mean,  # 3 features (R, G, B mean)
-                    color_std,  # 3 features (R, G, B std)
-                    [texture_mean],  # 1 feature
-                    [texture_std],  # 1 feature
-                    [centroid_y],  # 1 feature
-                    [centroid_x],  # 1 feature
-                    [size],  # 1 feature
-                ]
-            )
-
+            feature_vector = np.concatenate([
+                #hsv_hist,           # HSV histogram features
+                lbp_hist,           # LBP histogram features
+                #laws_vector,        # Laws texture features
+                [centroid_y],       # 1 feature
+                [centroid_x],       # 1 feature
+                [size],             # 1 feature
+            ])
+            
             features_list.append(feature_vector)
-
+        
         return np.array(features_list)
+
+
+    def _compute_hsv_histogram(self, image_hsv: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        """
+        Compute HSV color histogram for a superpixel region.
+        
+        Args:
+            image_hsv: HSV image
+            mask: Boolean mask for the superpixel
+            
+        Returns:
+            Concatenated histogram features
+        """
+        # Extract HSV values for the masked region
+        h_values = image_hsv[:, :, 0][mask]
+        s_values = image_hsv[:, :, 1][mask]
+        v_values = image_hsv[:, :, 2][mask]
+        
+        # Compute histograms for each channel
+        # H: 0-179 (OpenCV uses 0-179 for hue), bins=16
+        # S: 0-255, bins=8
+        # V: 0-255, bins=8
+        h_hist, _ = np.histogram(h_values, bins=16, range=(0, 180))
+        s_hist, _ = np.histogram(s_values, bins=8, range=(0, 256))
+        v_hist, _ = np.histogram(v_values, bins=8, range=(0, 256))
+        
+        # Normalize histograms
+        h_hist = h_hist.astype(np.float32) / (np.sum(h_hist) + 1e-7)
+        s_hist = s_hist.astype(np.float32) / (np.sum(s_hist) + 1e-7)
+        v_hist = v_hist.astype(np.float32) / (np.sum(v_hist) + 1e-7)
+        
+        # Concatenate: 16 + 8 + 8 = 32 features
+        return np.concatenate([h_hist, s_hist, v_hist])
+
+
+    def _compute_lbp_histogram(self, lbp_image: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        """
+        Compute LBP histogram for a superpixel region.
+        
+        Args:
+            lbp_image: Pre-computed LBP image
+            mask: Boolean mask for the superpixel
+            
+        Returns:
+            Normalized LBP histogram
+        """
+        # Extract LBP values for the masked region
+        lbp_values = lbp_image[mask]
+        
+        # For uniform LBP with P=8, we have 59 bins (58 uniform patterns + 1 non-uniform)
+        n_bins = 32  # You can use 59 for full uniform LBP or reduce for efficiency
+        lbp_hist, _ = np.histogram(lbp_values, bins=n_bins, range=(0, n_bins))
+        
+        # Normalize
+        lbp_hist = lbp_hist.astype(np.float32) / (np.sum(lbp_hist) + 1e-7)
+        
+        return lbp_hist
+
+
+    def _compute_laws_features(self, image_gray: np.ndarray) -> np.ndarray:
+        """
+        Compute Laws texture energy features for the entire image.
+        
+        Laws filters are combinations of:
+        L5 = [1, 4, 6, 4, 1]     (Level)
+        E5 = [-1, -2, 0, 2, 1]   (Edge)
+        S5 = [-1, 0, 2, 0, -1]   (Spot)
+        
+        Returns:
+            Stack of filtered images (one per filter combination)
+        """
+        # Define Laws 1D kernels
+        L5 = np.array([1, 4, 6, 4, 1], dtype=np.float32)
+        E5 = np.array([-1, -2, 0, 2, 1], dtype=np.float32)
+        S5 = np.array([-1, 0, 2, 0, -1], dtype=np.float32)
+        
+        # Normalize kernels
+        L5 = L5 / np.sum(np.abs(L5))
+        E5 = E5 / np.sum(np.abs(E5))
+        S5 = S5 / np.sum(np.abs(S5))
+        
+        kernels_1d = [L5, E5, S5]
+        kernel_names = ['L5', 'E5', 'S5']
+        
+        # Create 2D filters by outer product (excluding symmetric duplicates)
+        filters = []
+        for i, (k1, n1) in enumerate(zip(kernels_1d, kernel_names)):
+            for j, (k2, n2) in enumerate(zip(kernels_1d, kernel_names)):
+                if i <= j:  # Avoid duplicates (L5E5 == E5L5)
+                    kernel_2d = np.outer(k1, k2)
+                    filters.append(kernel_2d)
+        
+        # Apply filters to image
+        filtered_images = []
+        image_float = image_gray.astype(np.float32)
+        
+        for kernel in filters:
+            filtered = cv2.filter2D(image_float, -1, kernel)
+            # Compute texture energy (absolute value or squared)
+            energy = np.abs(filtered)
+            filtered_images.append(energy)
+        
+        return np.stack(filtered_images, axis=-1)
+
+    def _extract_laws_features(self, laws_features: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        """
+        Extract statistical features from Laws filtered images for a superpixel.
+        
+        Args:
+            laws_features: Stack of Laws filtered images
+            mask: Boolean mask for the superpixel
+            
+        Returns:
+            Feature vector with mean and std for each Laws filter
+        """
+        features = []
+        
+        for i in range(laws_features.shape[-1]):
+            filtered_region = laws_features[:, :, i][mask]
+            features.append(np.mean(filtered_region))
+            features.append(np.std(filtered_region))
+        
+        return np.array(features)
 
     def cluster_superpixels(
         self, features: np.ndarray, n_clusters: int, method: str = "kmeans"
@@ -139,11 +266,41 @@ class SuperpixelSegmenter:
             clusterer = KMeans(n_clusters=n_clusters, random_state=42, n_init=10)
         elif method == "hierarchical":
             clusterer = AgglomerativeClustering(n_clusters=n_clusters)
+        elif method == "dbscan":
+            # DBSCAN does not require n_clusters, but we can set eps and min_samples
+            return self.cluster_superpixels_spatial(features_normalized)  
         else:
             raise ValueError(f"Unknown clustering method: {method}")
 
         cluster_labels = clusterer.fit_predict(features_normalized)
         return cluster_labels
+
+    def cluster_superpixels_spatial(
+        self,
+        features: np.ndarray,
+        eps: float = 0.9,
+        min_samples: int = 2,
+        spatial_weight: float = 2.0,
+    ) -> np.ndarray:
+        """
+        Cluster superpixels using DBSCAN with spatial proximity weighting.
+        No fixed k required — cluster count is determined by the data.
+
+        Args:
+            features:       Feature matrix (n_superpixels, n_features)
+            centroids:      Superpixel centroid coordinates (n_superpixels, 2) as (row, col)
+            eps:            DBSCAN neighborhood radius (in normalized space)
+            min_samples:    Minimum neighbors to form a core point
+            spatial_weight: How much to upweight spatial position vs. appearance
+
+        Returns:
+            cluster_labels: Cluster per superpixel (-1 means noise/outlier)
+        """
+        scaler = StandardScaler()
+        features_normalized = scaler.fit_transform(features)
+
+        labels = DBSCAN(eps=eps, min_samples=min_samples).fit_predict(features_normalized)
+        return labels
 
     def get_cluster_bounding_boxes(
         self, labels: np.ndarray, cluster_assignments: np.ndarray
@@ -292,8 +449,6 @@ def visualize_results(
     plt.title("Original Image")
     plt.axis("off")
 
-    labels = slic(image, n_segments=20, compactness=10.0, sigma=1)
-
     # To visualize similarly to your original code:
     result = mark_boundaries(image_rgb, labels, color=(1, 0, 0))  # Red boundaries
     plt.subplot(n_rows, n_cols, 2)
@@ -346,13 +501,13 @@ def visualize_results(
 if __name__ == "__main__":
     # Example usage (uncomment and modify path as needed)
 
-    image_path = "/home/servizio/Documents/Visual/exam_dataset/train/baseball/005.jpg"
+    image_path = "/home/servizio/Documents/Visual/exam_dataset/train/baseball/012.jpg"
 
     # Process image
     bboxes, crops, labels, cluster_map = process_image(
         image_path=image_path,
         n_superpixels=200,
-        n_clusters=5,
+        n_clusters=10,
         clustering_method="kmeans",
     )
 
