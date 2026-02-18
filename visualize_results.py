@@ -123,7 +123,15 @@ def collect_all_results(
             "attention": True,
             "is_seg_class": False
         },
+        {
+            "name": "Multi-Label Attention preprocessing SIMCLR",
+            "path": f"{models_dir}/FINAL-SCLR-multitask_model_attention_6_prep_best.pth",
+            "is_multitask": True,
+            "attention": True,
+            "is_seg_class": False
+        },
 
+        # ./Models/FINAL-SCLR-multitask_model_attention_6_prep_best.pth
         {
             "name": "Seg+Class Model",
             "path": f"{models_dir}/FINAL-2-seg_class_model_best.pth",

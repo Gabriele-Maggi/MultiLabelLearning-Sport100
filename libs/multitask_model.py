@@ -81,10 +81,8 @@ class MultiTaskWithFusionModel(nn.Module):
 
         self.use_attention_fusion = use_attention_fusion
         if pretrained:
-            self.base_model = load_moco_model("./Models/moco_mixdata_best_model.pth")
-            # self.base_model = load_contrastive_model(
-            #     "./Models/mobilenet_v2_ssl_pretrain.pth"
-            # )
+            # self.base_model = load_moco_model("./Models/moco_mixdata_best_model.pth")
+            self.base_model = load_contrastive_model("./Models/mobilenet_v2_simclr_pretrain.pth")
         else:
             self.base_model = Model()
 

@@ -22,7 +22,7 @@ import numpy as np
 import cv2
 import matplotlib.pyplot as plt
 from glob import glob
-from sklearn.cluster import KMeans
+from sklearn.cluster import KMeans, DBSCAN
 from sklearn.metrics import confusion_matrix
 from skimage import segmentation, color, filters, morphology, feature as skfeature
 from skimage.util import img_as_float
@@ -31,6 +31,8 @@ from scipy.spatial.distance import cdist
 from sklearn.ensemble import RandomForestClassifier
 from joblib import Parallel, delayed
 import multiprocessing
+from sklearn.decomposition import PCA
+import joblib
 
 # ─────────────────────────────────────────────────────────────
 # CONFIGURATION
@@ -38,18 +40,24 @@ import multiprocessing
 TRAIN_ROOT   = "../exam_dataset/valid/"
 TEST_ROOT    = "../exam_dataset/test/"
 IMSIZE       = 224
-K            = 200           # vocabulary size
-N_SEGMENTS   = 200           # SLIC superpixels per image
-COMPACTNESS  = 10            # SLIC compactness
-CACHE_FILE   = "data.npz"
 
-# Feature dimensions: 128 (SIFT) + 16 (LBP) + 4 (LAB+Hue) = 148
-FEATURE_DIM  = 148
-LBP_BINS     = 16            # LBP histogram bins (uniform patterns)
+K            = 200           # vocabulary size
+N_SEGMENTS   = 400           # SLIC superpixels per image
+COMPACTNESS  = 20           # SLIC compactness
+
+CACHE_FILE   = "chang_data.npz"
+
+# Feature dimensions: 128 (SIFT) + 64 (LBP) + 4 (LAB+Hue) = 196
+FEATURE_DIM  = 204
+LBP_BINS     = 64            # LBP histogram bins (uniform patterns)
 LBP_P        = 8             # LBP neighbors
 LBP_R        = 1             # LBP radius
 
+# 64 (SURF) + 16 (LBP) + 4 (Color) = 84
+
+
 # Superpixel augmentation config
+
 AUGMENT_SUPERPIXELS = False
 AUG_N_SAMPLES       = 2      # Additional samples per superpixel
 AUG_STD_DEV         = 5.0    # Pixel std dev for centroid jitter
@@ -62,6 +70,19 @@ N_JOBS = -1  # -1 = all CPU cores
 RF_N_ESTIMATORS = 200
 RF_MAX_DEPTH    = None       # None = unlimited
 RF_MIN_SAMPLES  = 2
+
+USE_DBSCAN = False
+
+USE_PCA = True
+PCA_COMPONENTS = 0.99
+
+# Gabor filters precomputation
+GABOR_KERNELS = []
+for theta in [0, np.pi/4, np.pi/2, 3*np.pi/4]: # 4 orientations
+    for sigma in [1, 3]: # 2 scales
+        kernel = cv2.getGaborKernel((21, 21), sigma, theta, 10.0, 0.5, 0, ktype=cv2.CV_32F)
+        GABOR_KERNELS.append(kernel)
+
 
 
 # ─────────────────────────────────────────────────────────────
@@ -205,18 +226,110 @@ def compute_lbp_histogram(lbp_image, mask, n_bins=LBP_BINS):
 # ─────────────────────────────────────────────────────────────
 # PRE-COMPUTE REGION-BASED FEATURES FOR AN IMAGE
 # ─────────────────────────────────────────────────────────────
-def precompute_region_features(image_bgr: np.ndarray):
+def precompute_region_features_first(image_bgr: np.ndarray):
     gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
-    lbp = skfeature.local_binary_pattern(gray, P=LBP_P, R=LBP_R, method='uniform')
+    lbp = skfeature.local_binary_pattern(gray, P=LBP_P, R=LBP_R, method='ror')
     image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
     lab_image, hue_image = compute_color_feature(image_rgb)
     return lbp, lab_image, hue_image
 
+def precompute_region_features(image_bgr: np.ndarray):
+    gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
+    
+    # LBP
+    lbp = skfeature.local_binary_pattern(gray, P=LBP_P, R=LBP_R, method='ror')
+    
+    # Gabor Responses
+    gabor_responses = []
+    for kernel in GABOR_KERNELS:
+        fimg = cv2.filter2D(gray, cv2.CV_32F, kernel)
+        gabor_responses.append(fimg)
+    
+    # Color
+    image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
+    lab_image, hue_image = compute_color_feature(image_rgb)
+    
+    return lbp, lab_image, hue_image, gabor_responses
 
 # ─────────────────────────────────────────────────────────────
 # MODULE: MULTI-FEATURE EXTRACTOR PER SUPERPIXEL CENTROID
 # ─────────────────────────────────────────────────────────────
+
+
 def extract_multi_features_at_point(gray: np.ndarray,
+                                    points_xy: np.ndarray, # These are the centroids
+                                    labels: np.ndarray,
+                                    lbp_image: np.ndarray,
+                                    lab_image: np.ndarray,
+                                    hue_image: np.ndarray,
+                                    gabor_responses: list) -> np.ndarray:
+    descriptors = []
+    SCALES = [16, 32, 64] 
+
+    try:
+        detector = cv2.SIFT_create()
+    except AttributeError:
+        detector = cv2.xfeatures2d.SIFT_create()
+
+    for x, y in points_xy:
+        feat_list = []
+        
+        # Identify the superpixel region
+        x_int, y_int = int(np.clip(x, 0, gray.shape[1]-1)), int(np.clip(y, 0, gray.shape[0]-1))
+        sp_label = labels[y_int, x_int]
+        mask = (labels == sp_label)
+        ys, xs = np.where(mask)
+
+        # --- A. MULTI-SAMPLE & MULTI-SCALE SIFT ---
+        # Sample 3 random points within the mask + the centroid
+        sample_indices = np.random.choice(len(xs), min(3, len(xs)), replace=False)
+        pts_to_test = [(x, y)] + [(xs[i], ys[i]) for i in sample_indices]
+        
+        all_sift_for_sp = []
+        for (px, py) in pts_to_test:
+            for s in SCALES:
+                kp = cv2.KeyPoint(x=float(px), y=float(py), size=s)
+                _, sift_desc = detector.compute(gray, [kp])
+                if sift_desc is not None:
+                    d = sift_desc[0].astype(np.float32)
+                    d /= (np.linalg.norm(d) + 1e-7)
+                    all_sift_for_sp.append(d)
+
+        if all_sift_for_sp:
+            sift_feat = np.mean(all_sift_for_sp, axis=0)
+            sift_feat /= (np.linalg.norm(sift_feat) + 1e-7)
+            feat_list.append(sift_feat)
+        else:
+            feat_list.append(np.zeros(128, dtype=np.float32))
+
+        # --- B. LBP HISTOGRAM ---
+        feat_list.append(compute_lbp_histogram(lbp_image, mask))
+
+        # --- C. COLOR FEATURES ---
+        if np.sum(mask) > 0:
+            color_feat = np.array([
+                np.mean(lab_image[mask, 0]), np.mean(lab_image[mask, 1]),
+                np.mean(lab_image[mask, 2]), np.mean(hue_image[mask])
+            ], dtype=np.float32)
+            color_feat /= (np.linalg.norm(color_feat) + 1e-7)
+        else:
+            color_feat = np.zeros(4, dtype=np.float32)
+        feat_list.append(color_feat)
+
+        # --- D. GABOR FEATURES ---
+        if np.sum(mask) > 0:
+            g_feat = np.array([np.mean(resp[mask]) for resp in gabor_responses], dtype=np.float32)
+            g_feat /= (np.linalg.norm(g_feat) + 1e-7)
+            feat_list.append(g_feat)
+        else:
+            feat_list.append(np.zeros(len(GABOR_KERNELS), dtype=np.float32))
+
+        descriptors.append(np.concatenate(feat_list).astype(np.float32))
+
+    return np.array(descriptors, dtype=np.float32) if descriptors else np.zeros((0, FEATURE_DIM), dtype=np.float32)
+
+    
+def extract_multi_features_at_point_first(gray: np.ndarray,
                                     points_xy: np.ndarray,
                                     labels: np.ndarray,
                                     lbp_image: np.ndarray,
@@ -243,10 +356,12 @@ def extract_multi_features_at_point(gray: np.ndarray,
         # 1. SIFT at centroid point
         kp = cv2.KeyPoint(x=float(x), y=float(y), size=16)
         _, sift_desc = detector.compute(gray, [kp])
+
         if sift_desc is not None and sift_desc.shape[0] > 0:
             feat = sift_desc[0].astype(np.float32)
             feat /= (np.linalg.norm(feat) + 1e-7)
             feat_list.append(feat)
+
         else:
             feat_list.append(np.zeros(128, dtype=np.float32))
 
@@ -300,8 +415,8 @@ def image_to_descriptors(path: str) -> np.ndarray:
     if AUGMENT_SUPERPIXELS:
         centroids = augment_superpixel_centroids(centroids, labels)
 
-    lbp_img, lab_img, hue_img = precompute_region_features(im_bgr)
-    return extract_multi_features_at_point(gray, centroids, labels, lbp_img, lab_img, hue_img)
+    lbp_img, lab_img, hue_img, gabor = precompute_region_features(im_bgr)
+    return extract_multi_features_at_point(gray, centroids, labels, lbp_img, lab_img, hue_img, gabor_responses=gabor)
 
 
 def extract_image_with_label(path: str, label: str, label_map: dict):
@@ -314,10 +429,11 @@ def extract_image_with_label(path: str, label: str, label_map: dict):
 # STEP 5 — NORMALIZED BOW HISTOGRAM
 # ─────────────────────────────────────────────────────────────
 def bow_histogram(word_indices: np.ndarray, k: int) -> np.ndarray:
+
     H = np.bincount(word_indices, minlength=k).astype(np.float32)
     s = H.sum()
     if s > 0:
-        H /= s
+        H /= s 
     return H
 
 
@@ -369,11 +485,12 @@ def build_bow_from_idx(IDX: np.ndarray,
 # MODULE: Process ONE image → BoW histogram (for parallel test)
 # ─────────────────────────────────────────────────────────────
 def _bow_for_one_image(path: str, label: str, label_map: dict,
-                       C: np.ndarray, K: int):
+                       C: np.ndarray, K: int, pca=None):
     """
     Worker: reads one image, extracts descriptors, assigns visual words.
     Returns: (bow_histogram, label_idx)  — safe to call in parallel.
     """
+
     im_bgr = cv2.imread(path)
     if im_bgr is None:
         return np.zeros(K, dtype=np.float32), label_map[label]
@@ -389,26 +506,32 @@ def _bow_for_one_image(path: str, label: str, label_map: dict,
     if AUGMENT_SUPERPIXELS:
         centroids = augment_superpixel_centroids(centroids, labels_slic)
 
-    lbp_img, lab_img, hue_img = precompute_region_features(im_bgr)
+    lbp_img, lab_img, hue_img, gabor = precompute_region_features(im_bgr)
     desc = extract_multi_features_at_point(
-        gray, centroids, labels_slic, lbp_img, lab_img, hue_img
+        gray, centroids, labels_slic, lbp_img, lab_img, hue_img, gabor_responses=gabor
     )
 
     if desc.shape[0] == 0:
         return np.zeros(K, dtype=np.float32), label_map[label]
 
+    # --- NEW: Apply PCA to test descriptors ---
+    if pca is not None:
+        desc = pca.transform(desc)
+
     # Assign each descriptor to its nearest visual word
-    D     = cdist(desc.astype(np.float64), C.astype(np.float64))
+    D = cdist(desc.astype(np.float64), C.astype(np.float64))
     words = D.argmin(axis=1)
+
     return bow_histogram(words, K), label_map[label]
 
-def build_bow_representation_parallel(data_paths, label_map, C, K):
+
+def build_bow_representation_parallel(data_paths, label_map, C, K, pca=None):
     """
     Parallel version of build_bow_representation.
     Spawns one job per image; order is preserved by joblib.
     """
     results = Parallel(n_jobs=N_JOBS, verbose=5)(
-        delayed(_bow_for_one_image)(path, label, label_map, C, K)
+        delayed(_bow_for_one_image)(path, label, label_map, C, K, pca)
         for path, label in data_paths
     )
 
@@ -444,8 +567,8 @@ def build_bow_representation_old(data_paths, label_map, C, K):
         if AUGMENT_SUPERPIXELS:
             centroids = augment_superpixel_centroids(centroids, labels_slic)
 
-        lbp_img, lab_img, hue_img = precompute_region_features(im_bgr)
-        desc = extract_multi_features_at_point(gray, centroids, labels_slic, lbp_img, lab_img, hue_img)
+        lbp_img, lab_img, hue_img, gabor = precompute_region_features(im_bgr)
+        desc = extract_multi_features_at_point(gray, centroids, labels_slic, lbp_img, lab_img, hue_img, gabor_responses=gabor)
 
         if desc.shape[0] == 0:
             BOW_list.append(np.zeros(K, dtype=np.float32))
@@ -462,10 +585,46 @@ def build_bow_representation_old(data_paths, label_map, C, K):
 # ─────────────────────────────────────────────────────────────
 # MODULE: CLASSIFIER CREATION (Random Forest)
 # ─────────────────────────────────────────────────────────────
+from sklearn.ensemble import BaggingClassifier
+from sklearn.svm import SVC
+from sklearn.multiclass import OneVsRestClassifier
+
+def create_classifier(n_estimators=10,  # Lower than RF (SVM is slower)
+                      C=10.0,           # Regularization parameter
+                      kernel='rbf',     # 'linear' or 'rbf' work best for BoW
+                      gamma='scale',    # Kernel coefficient
+                      random_state=42):
+    
+    # 1. Define the Base Estimator (Single SVM)
+    # probability=True is required if you ever want soft voting or predict_proba,
+    # but it slows down training. For hard voting (standard), it's not strictly needed
+    # unless using specific scoring metrics.
+    base_svm = SVC(
+        C=C,
+        kernel=kernel,
+        gamma=gamma,
+        probability=False,  # Set to True if you need confidence scores
+        class_weight='balanced', # Helps if dataset is imbalanced
+        cache_size=1000     # MB of RAM to use for kernel cache (speed up)
+    )
+
+    # 2. Wrap it in BaggingClassifier
+    # This creates the "Ensemble"
+    model = BaggingClassifier(
+        estimator=base_svm,
+        n_estimators=n_estimators,
+        max_samples=0.8,    # Each SVM sees 80% of the training data
+        max_features=1.0,   # Each SVM sees all features (BoW dimensions)
+        bootstrap=True,     # Sample with replacement
+        n_jobs=-1,          # Parallel training
+        random_state=random_state,
+        verbose=1
+    )
+    
+    return model
 
 
-
-def create_classifier(n_estimators=RF_N_ESTIMATORS,
+def create_classifier_ens(n_estimators=RF_N_ESTIMATORS,
                       max_depth=RF_MAX_DEPTH,
                       min_samples_split=RF_MIN_SAMPLES,
                       random_state=42):
@@ -542,12 +701,48 @@ if __name__ == "__main__":
         features = np.vstack(valid_desc)       # (total_desc, FEATURE_DIM)
         print(f"  Total descriptors: {features.shape[0]} | Dim: {features.shape[1]}")
 
+
+        if USE_PCA:
+            print(f"\n=== Reducing Dimensions with PCA ({PCA_COMPONENTS}) ===")
+            t0_pca = time.time()
+            pca = PCA(n_components=PCA_COMPONENTS, random_state=42)
+            features = pca.fit_transform(features)
+            print(f"  Reduced dim from {FEATURE_DIM} to {features.shape[1]}")
+            print(f"  PCA done in {time.time()-t0_pca:.1f}s")
+        else:
+            pca = None
+
+
+
         # ── Step B: Build vocabulary via K-Means ─────────────────────────
-        print(f"\n=== Clustering (K={K}) ===")
-        t0 = time.time()
-        kmeans = KMeans(n_clusters=K, random_state=42, n_init=5, max_iter=300)
-        IDX = kmeans.fit_predict(features)    # visual word per descriptor
-        C = kmeans.cluster_centers_           # (K, FEATURE_DIM) — vocabulary
+        if USE_DBSCAN:
+            print("\n=== Clustering (DBSCAN) ===")
+            t0 = time.time()
+            # eps: max distance between two samples to be neighbors
+            # min_samples: min samples in a neighborhood to be a core point
+            dbscan = DBSCAN(eps=0.2, min_samples=5)
+            IDX = dbscan.fit_predict(features)
+            
+            # In DBSCAN, cluster centers aren't explicitly stored. 
+            # We calculate the mean of each cluster to get the "Visual Words".
+            unique_labels = set(IDX)
+            centers = []
+            for label in unique_labels:
+                if label != -1:  # Ignore noise points (-1)
+                    class_member_mask = (IDX == label)
+                    centers.append(features[class_member_mask].mean(axis=0))
+            
+            C = np.array(centers)
+            K = len(C) # Number of clusters found by DBSCAN
+            print(f"  DBSCAN found {K} clusters (excluding noise)")
+
+        else:
+            print(f"\n=== Clustering (K-Means, K={K}) ===")
+            t0 = time.time()
+            kmeans = KMeans(n_clusters=K, random_state=42, n_init=5, max_iter=300)
+            IDX = kmeans.fit_predict(features)
+            C = kmeans.cluster_centers_
+
         print(f"  Done in {time.time()-t0:.1f}s")
 
         # ── Step C: Build BoW for TRAINING directly from IDX  ←  OPTIMIZED ──
@@ -560,6 +755,8 @@ if __name__ == "__main__":
         print(f"  BOW_tr shape: {BOW_tr.shape}")
 
         # ── Cache ─────────────────────────────────────────────────────────
+
+        joblib.dump(pca, "pca_model.pkl")
         np.savez(CACHE_FILE, BOW_tr=BOW_tr, labels_tr=labels_tr, C=C)
         print(f"  Saved cache → {CACHE_FILE}")
 
@@ -569,6 +766,7 @@ if __name__ == "__main__":
         BOW_tr = data["BOW_tr"]
         labels_tr = data["labels_tr"]
         C = data["C"]
+        pca = joblib.load("pca_model.pkl") if USE_PCA else None
         print(f"  BOW_tr: {BOW_tr.shape}  |  C: {C.shape}")
 
     # ── TRAIN CLASSIFIER ─────────────────────────────────────────────────
@@ -581,7 +779,7 @@ if __name__ == "__main__":
     # ── BOW HISTOGRAMS FOR TEST SET ───────────────────────────────────────
     print("\n=== Building test BoW ===")
     t0 = time.time()
-    BOW_te, labels_te = build_bow_representation_parallel(test_data, label_map, C, K)
+    BOW_te, labels_te = build_bow_representation_parallel(test_data, label_map, C, K, pca)
     print(f"  Done in {time.time()-t0:.1f}s")
     print(f"  BOW_te shape: {BOW_te.shape}")
 

@@ -21,6 +21,7 @@ from skimage.util import img_as_float
 from scipy.spatial.distance import cdist
 from joblib import Parallel, delayed
 import matplotlib.pyplot as plt
+from sklearn.feature_extraction.text import TfidfTransformer
 
 warnings.filterwarnings("ignore")
 
@@ -29,10 +30,12 @@ warnings.filterwarnings("ignore")
 # ─────────────────────────────────────────────────────────────
 CFG = dict(
     train_root   = "../exam_dataset/valid/",
-    test_root    = "../exam_dataset/test/",
+    test_root    = "../exam_dataset/test_degradato/",
     imsize       = 224,
+
     n_segments   = 400,
     compactness  = 20,
+    
     k            = 150,     # BoW vocab size per modality
     n_jobs       = -1,
     rf_n_estimators = 300,
@@ -100,7 +103,7 @@ def _region_mask(labels, x, y):
     return labels == labels[yi, xi]
 
 
-def feat_sift(gray, centroids, labels, **_):
+def feat_sift_one_point(gray, centroids, labels, **_):
     sift = cv2.SIFT_create()
     out = []
     for x, y in centroids:
@@ -111,6 +114,69 @@ def feat_sift(gray, centroids, labels, **_):
         out.append(v)
     return np.array(out, dtype=np.float32)   # (N, 128)
 
+
+def feat_sift(gray, centroids, labels, **_):
+    sift = cv2.SIFT_create()
+    out = []
+    
+    unique_labels = np.unique(labels)
+    unique_labels = unique_labels[unique_labels != 0]
+    
+    label_to_indices = {}
+    if len(unique_labels) < 5000:
+        for l in unique_labels:
+            # np.where returns (rows, cols)
+            ys, xs = np.where(labels == l)
+            # Stack and subsample immediately to save memory
+            pts = np.column_stack((ys, xs))[::5] 
+            label_to_indices[l] = pts
+    else:
+        raise ValueError("Too many unique labels for optimized path. Use original pixel iteration.")
+
+    for i, (x, y) in enumerate(centroids):
+        # Safety clip for centroid coordinates
+        cy = int(np.clip(y, 0, labels.shape[0] - 1))
+        cx = int(np.clip(x, 0, labels.shape[1] - 1))
+        
+        lbl = labels[cy, cx]
+        
+        # If centroid falls on background or unknown label
+        if lbl == 0 or lbl not in label_to_indices:
+            out.append(np.zeros(128, dtype=np.float32))
+            continue
+            
+        region_pts = label_to_indices[lbl]
+        
+        if len(region_pts) > 0:
+            # Create Keypoints
+            # OpenCV KeyPoint expects (x, y), region_pts has (row/y, col/x)
+            kps = [cv2.KeyPoint(float(c), float(r), 16) for r, c in region_pts]
+            
+            # Compute Descriptors
+            _, descs = sift.compute(gray, kps)
+            
+            if descs is not None and len(descs) > 0:
+                # Mean Pooling
+                v = np.mean(descs, axis=0).astype(np.float32)
+                
+                # RootSIFT: L1 Normalize -> Sqrt
+                v_sum = np.sum(v)
+                if v_sum > 0:
+                    v /= v_sum
+                    v = np.sqrt(v)
+                else:
+                    v = np.zeros(128, np.float32)
+            else:
+                v = np.zeros(128, np.float32)
+        else:
+            v = np.zeros(128, np.float32)
+            
+        # Final L2 Normalization
+        norm = np.linalg.norm(v)
+        if norm > 0:
+            v /= norm
+        out.append(v)
+    return np.array(out, dtype=np.float32)
 
 def feat_lbp(gray, centroids, labels, lbp_p, lbp_r, lbp_bins, **_):
     lbp_img = skf.local_binary_pattern(gray, P=lbp_p, R=lbp_r, method='ror')
@@ -207,19 +273,32 @@ def build_vocabulary(all_descs, k):
     return km.cluster_centers_
 
 
-def descs_to_bow(descs, vocab, k):
+def descs_to_bow_dep(descs, vocab, k):
     """Assign descriptors to visual words → normalized histogram."""
     if descs is None or len(descs) == 0:
         return np.zeros(k, np.float32)
     D = cdist(descs.astype(np.float64), vocab.astype(np.float64))
     words = D.argmin(axis=1)
     h = np.bincount(words, minlength=k).astype(np.float32)
-    return h / (h.sum() + 1e-7)
+    return h / (h.sum() + 1e-7) # Normalize with equal weight all the word!
 
+def descs_to_bow_raw(descs, vocab, k):
+    """Returns raw frequency counts for TF-IDF processing."""
+    if descs is None or len(descs) == 0:
+        return np.zeros(k, np.float32)
+    
+    # Use cdist for assignment
+    D = cdist(descs.astype(np.float64), vocab.astype(np.float64))
+    words = D.argmin(axis=1)
+    
+    # Return count vector (not normalized)
+    return np.bincount(words, minlength=k).astype(np.float32)
 
 # ─────────────────────────────────────────────────────────────
 # MODALITY PIPELINE  (vocab + bow + classifier per modality)
 # ─────────────────────────────────────────────────────────────
+
+
 class ModalityPipeline:
     def __init__(self, name, k, n_estimators, max_depth):
         self.name         = name
@@ -228,15 +307,28 @@ class ModalityPipeline:
         self.max_depth    = max_depth
         self.vocab        = None
         self.clf          = None
+        # NEW: The TF-IDF logic
+        self.tfidf        = TfidfTransformer(norm='l2', use_idf=True, smooth_idf=True)
 
     def fit_vocab(self, desc_list):
         stacked = np.vstack([d for d in desc_list if d is not None and len(d)])
         print(f"  [{self.name}] Fitting vocab on {stacked.shape} descriptors...")
         self.vocab = build_vocabulary(stacked, self.k)
 
-    def make_bow(self, desc_list):
-        return np.array([descs_to_bow(d, self.vocab, self.k) for d in desc_list],
-                        dtype=np.float32)
+    def make_bow(self, desc_list, is_training=False):
+        # 1. Generate standard histograms (counts)
+        raw_bow = np.array([descs_to_bow_raw(d, self.vocab, self.k) for d in desc_list],
+                           dtype=np.float32)
+        
+        # 2. Apply TF-IDF
+        if is_training:
+            # Learn the IDF weights from the training set
+            transformed_bow = self.tfidf.fit_transform(raw_bow).toarray()
+        else:
+            # Apply learned weights to test set (don't re-learn!)
+            transformed_bow = self.tfidf.transform(raw_bow).toarray()
+            
+        return transformed_bow
 
     def fit_classifier(self, bow_matrix, labels):
         self.clf = RandomForestClassifier(
@@ -248,9 +340,6 @@ class ModalityPipeline:
         )
         self.clf.fit(bow_matrix, labels)
 
-    def predict_proba(self, bow_matrix):
-        return self.clf.predict_proba(bow_matrix)
-
 
 # ─────────────────────────────────────────────────────────────
 # LATE FUSION
@@ -260,7 +349,7 @@ def late_fusion_predict(pipelines, test_bows):
     proba_sum = None
     for pipe in pipelines:
         bow = test_bows[pipe.name]
-        p = pipe.predict_proba(bow)
+        p = pipe.clf.predict_proba(bow)
         proba_sum = p if proba_sum is None else proba_sum + p
     return np.argmax(proba_sum, axis=1)
 
@@ -299,7 +388,7 @@ if __name__ == "__main__":
     for name, pipe in pipelines.items():
         desc_list = [f[name] for f in train_feats]
         pipe.fit_vocab(desc_list)
-        bow_tr = pipe.make_bow(desc_list)
+        bow_tr = pipe.make_bow(desc_list, True)
         pipe.fit_classifier(bow_tr, train_labels)
         train_bows[name] = bow_tr
         print(f"  [{name}] classifier trained")
