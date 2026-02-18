@@ -10,6 +10,10 @@ Features:
   - LBP histogram (16-d) for micro-texture
   - LAB mean (3-d) + Hue mean (1-d) for color
   - Total: 148-d per superpixel centroid
+
+OPTIMIZATION: Descriptor extraction is now done only ONCE for training images.
+After K-Means clustering, BoW histograms are built by slicing the global IDX
+array using per-image descriptor counts — no disk re-reads, no re-processing.
 """
 
 import os
@@ -99,74 +103,51 @@ def get_superpixel_labels_and_centroids(rgb):
     """
     Run SLIC on RGB image and return labels + centroids.
     """
-    # FIX: channel_axis=-1 tells SLIC this is a 2D color image, not a 3D volume
     labels = segmentation.slic(
-        rgb, 
-        n_segments=N_SEGMENTS, 
+        rgb,
+        n_segments=N_SEGMENTS,
         compactness=COMPACTNESS,
-        channel_axis=-1,    
+        channel_axis=-1,
         start_label=1
     )
-    
-    # Calculate centroids
+
     regions = regionprops(labels)
     if not regions:
         return labels, np.zeros((0, 2), dtype=np.float32)
-        
+
     centroids = np.array([r.centroid for r in regions], dtype=np.float32)
-    
     # regionprops returns (y, x), we need (x, y) for OpenCV
     centroids = centroids[:, ::-1]
-    
+
     return labels, centroids
 
 
 # ─────────────────────────────────────────────────────────────
 # MODULE: SUPERPIXEL AUGMENTATION
 # ─────────────────────────────────────────────────────────────
-def augment_superpixel_centroids(centroids: np.ndarray, 
+def augment_superpixel_centroids(centroids: np.ndarray,
                                   labels: np.ndarray,
                                   n_samples: int = AUG_N_SAMPLES,
                                   std_dev: float = AUG_STD_DEV) -> np.ndarray:
-    """
-    Generate augmented centroid samples by jittering original centroids.
-    Each superpixel gets n_samples additional points within its region.
-    
-    Returns: augmented centroids array (original + augmented)
-    """
     if not AUGMENT_SUPERPIXELS or n_samples <= 0:
         return centroids
-    
-    augmented = [centroids]  # Start with original centroids
-    
+
+    augmented = [centroids]
+
     for lbl in np.unique(labels):
         ys, xs = np.where(labels == lbl)
         if len(xs) == 0:
             continue
-            
-        # Compute region bounds for valid jitter
         x_min, x_max = xs.min(), xs.max()
         y_min, y_max = ys.min(), ys.max()
-        
-        # Original centroid for this superpixel
         orig_cx = xs.mean()
         orig_cy = ys.mean()
-        
-        # Generate n_samples jittered points within region
         for _ in range(n_samples):
-            # Random jitter within region bounds (clipped)
-            jitter_x = np.random.normal(orig_cx, std_dev)
-            jitter_y = np.random.normal(orig_cy, std_dev)
-            
-            # Clip to valid region
-            jitter_x = np.clip(jitter_x, x_min, x_max)
-            jitter_y = np.clip(jitter_y, y_min, y_max)
-            
+            jitter_x = np.clip(np.random.normal(orig_cx, std_dev), x_min, x_max)
+            jitter_y = np.clip(np.random.normal(orig_cy, std_dev), y_min, y_max)
             augmented.append(np.array([[jitter_x, jitter_y]], dtype=np.float32))
-    
-    if len(augmented) > 1:
-        return np.vstack(augmented)
-    return centroids
+
+    return np.vstack(augmented) if len(augmented) > 1 else centroids
 
 
 # ─────────────────────────────────────────────────────────────
@@ -175,19 +156,15 @@ def augment_superpixel_centroids(centroids: np.ndarray,
 def white_patch_with_gradient_mask(image, dilation_radius=3, threshold=0.1, use_flat_areas=True):
     img_float = img_as_float(image)
     gray = color.rgb2gray(img_float)
-    
+
     gradient = filters.sobel(gray)
     selem = morphology.disk(dilation_radius)
     expanded_gradient = morphology.dilation(gradient, selem)
     norm_gradient = expanded_gradient / (expanded_gradient.max() + 1e-8)
-    
-    if use_flat_areas:
-        mask = norm_gradient < threshold
-    else:
-        mask = norm_gradient >= threshold
+
+    mask = norm_gradient < threshold if use_flat_areas else norm_gradient >= threshold
 
     balanced_image = np.zeros_like(img_float)
-    
     if np.sum(mask) == 0:
         print("Warning: Mask is empty. Returning original image.")
         return img_float, mask
@@ -198,8 +175,7 @@ def white_patch_with_gradient_mask(image, dilation_radius=3, threshold=0.1, use_
         channel_max = masked_pixels.max() if masked_pixels.size > 0 else 1.0
         if channel_max == 0:
             channel_max = 1.0
-        scale_factor = 1.0 / channel_max
-        balanced_image[:, :, channel] = np.clip(ch_data * scale_factor, 0, 1)
+        balanced_image[:, :, channel] = np.clip(ch_data / channel_max, 0, 1)
 
     return balanced_image, mask
 
@@ -208,16 +184,11 @@ def white_patch_with_gradient_mask(image, dilation_radius=3, threshold=0.1, use_
 # COLOR FEATURE EXTRACTION
 # ─────────────────────────────────────────────────────────────
 def compute_color_feature(image):
-    """
-    Returns LAB image and Hue channel (from LAB a/b).
-    """
     wb_image, _ = white_patch_with_gradient_mask(image)
     lab_image = color.rgb2lab(wb_image)
-    
     a_channel = lab_image[:, :, 1]
     b_channel = lab_image[:, :, 2]
     hue = np.arctan2(b_channel, a_channel)
-    
     return lab_image, hue
 
 
@@ -225,9 +196,6 @@ def compute_color_feature(image):
 # LBP HISTOGRAM COMPUTATION
 # ─────────────────────────────────────────────────────────────
 def compute_lbp_histogram(lbp_image, mask, n_bins=LBP_BINS):
-    """
-    Compute normalized LBP histogram for a masked region.
-    """
     lbp_values = lbp_image[mask]
     lbp_hist, _ = np.histogram(lbp_values, bins=n_bins, range=(0, n_bins))
     lbp_hist = lbp_hist.astype(np.float32) / (np.sum(lbp_hist) + 1e-7)
@@ -238,18 +206,10 @@ def compute_lbp_histogram(lbp_image, mask, n_bins=LBP_BINS):
 # PRE-COMPUTE REGION-BASED FEATURES FOR AN IMAGE
 # ─────────────────────────────────────────────────────────────
 def precompute_region_features(image_bgr: np.ndarray):
-    """
-    Pre-compute LBP, LAB, and Hue images for efficient region queries.
-    Returns: (lbp_image, lab_image, hue_image)
-    """
-    # LBP: uniform patterns, P neighbors, R radius
     gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
     lbp = skfeature.local_binary_pattern(gray, P=LBP_P, R=LBP_R, method='uniform')
-    
-    # LAB + Hue with white-balance awareness
     image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
     lab_image, hue_image = compute_color_feature(image_rgb)
-    
     return lbp, lab_image, hue_image
 
 
@@ -267,104 +227,87 @@ def extract_multi_features_at_point(gray: np.ndarray,
     - SIFT descriptor (128-d)
     - LBP histogram (16-d)
     - Color stats: mean LAB (3-d) + mean hue (1-d)
-    
+
     Returns: (N_points, 148) array
     """
     descriptors = []
-    
-    # Create SIFT detector once
+
     try:
         detector = cv2.xfeatures2d.SIFT_create()
     except AttributeError:
         detector = cv2.SIFT_create()
-    
-    for i, (x, y) in enumerate(points_xy):
+
+    for x, y in points_xy:
         feat_list = []
-        
-        # 1. SIFT at centroid point (fixed scale)
+
+        # 1. SIFT at centroid point
         kp = cv2.KeyPoint(x=float(x), y=float(y), size=16)
         _, sift_desc = detector.compute(gray, [kp])
         if sift_desc is not None and sift_desc.shape[0] > 0:
-            # L2 normalize SIFT for better matching
             feat = sift_desc[0].astype(np.float32)
-            feat = feat / (np.linalg.norm(feat) + 1e-7)
+            feat /= (np.linalg.norm(feat) + 1e-7)
             feat_list.append(feat)
         else:
             feat_list.append(np.zeros(128, dtype=np.float32))
-        
-        # 2. Get mask for this superpixel region
-        x_int, y_int = int(np.clip(x, 0, gray.shape[1]-1)), int(np.clip(y, 0, gray.shape[0]-1))
+
+        # 2. Region mask for this superpixel
+        x_int = int(np.clip(x, 0, gray.shape[1] - 1))
+        y_int = int(np.clip(y, 0, gray.shape[0] - 1))
         sp_label = labels[y_int, x_int]
         mask = (labels == sp_label)
-        
-        # 3. LBP histogram for region (already normalized)
-        lbp_hist = compute_lbp_histogram(lbp_image, mask)
-        feat_list.append(lbp_hist)
-        
-        # 4. Color features: mean LAB + mean hue in region
+
+        # 3. LBP histogram
+        feat_list.append(compute_lbp_histogram(lbp_image, mask))
+
+        # 4. Color features
         if np.sum(mask) > 0:
-            mean_l = np.mean(lab_image[mask, 0])
-            mean_a = np.mean(lab_image[mask, 1])
-            mean_b = np.mean(lab_image[mask, 2])
-            mean_h = np.mean(hue_image[mask])
-            color_feat = np.array([mean_l, mean_a, mean_b, mean_h], dtype=np.float32)
-            # L2 normalize color features
-            color_feat = color_feat / (np.linalg.norm(color_feat) + 1e-7)
+            color_feat = np.array([
+                np.mean(lab_image[mask, 0]),
+                np.mean(lab_image[mask, 1]),
+                np.mean(lab_image[mask, 2]),
+                np.mean(hue_image[mask])
+            ], dtype=np.float32)
+            color_feat /= (np.linalg.norm(color_feat) + 1e-7)
         else:
             color_feat = np.zeros(4, dtype=np.float32)
         feat_list.append(color_feat)
-        
-        # Concatenate all features
-        combined = np.concatenate(feat_list).astype(np.float32)
-        descriptors.append(combined)
-    
+
+        descriptors.append(np.concatenate(feat_list).astype(np.float32))
+
     return np.array(descriptors, dtype=np.float32) if descriptors else np.zeros((0, FEATURE_DIM), dtype=np.float32)
 
 
 # ─────────────────────────────────────────────────────────────
-# MODULE: Process one image into MULTI-FEATURE descriptors
+# MODULE: Process one image → descriptors + descriptor count
 # ─────────────────────────────────────────────────────────────
 def image_to_descriptors(path: str) -> np.ndarray:
     """
     Extract multi-feature descriptors for all superpixel centroids in an image.
-    Includes optional superpixel augmentation.
-    Returns: (N_centroids, FEATURE_DIM) array
+    Returns: (N_centroids, FEATURE_DIM) array  — may be (0, FEATURE_DIM) on failure.
     """
     im_bgr = cv2.imread(path)
     if im_bgr is None:
         return np.zeros((0, FEATURE_DIM), dtype=np.float32)
-    
+
     im_bgr = im_prep(im_bgr, IMSIZE)
-    
     gray = cv2.cvtColor(im_bgr, cv2.COLOR_BGR2GRAY)
     rgb = cv2.cvtColor(im_bgr, cv2.COLOR_BGR2RGB)
-    # SLIC segmentation + centroids (on grayscale)
+
     labels, centroids = get_superpixel_labels_and_centroids(rgb)
-    
     if centroids.shape[0] == 0:
         return np.zeros((0, FEATURE_DIM), dtype=np.float32)
-    
-    # Augment centroids (jittered samples per superpixel)
+
     if AUGMENT_SUPERPIXELS:
         centroids = augment_superpixel_centroids(centroids, labels)
-    
-    # Pre-compute region features once per image
+
     lbp_img, lab_img, hue_img = precompute_region_features(im_bgr)
-    
-    # Extract multi-features at all centroids
     return extract_multi_features_at_point(gray, centroids, labels, lbp_img, lab_img, hue_img)
 
 
-# ─────────────────────────────────────────────────────────────
-# MODULE: Extract descriptors + labels for one image (for parallel)
-# ─────────────────────────────────────────────────────────────
 def extract_image_with_label(path: str, label: str, label_map: dict):
-    """
-    Wrapper for parallel processing: extracts descriptors and returns with label.
-    """
+    """Wrapper for parallel processing."""
     desc = image_to_descriptors(path)
-    label_idx = label_map[label]
-    return desc, label_idx, path
+    return desc, label_map[label], path
 
 
 # ─────────────────────────────────────────────────────────────
@@ -379,17 +322,156 @@ def bow_histogram(word_indices: np.ndarray, k: int) -> np.ndarray:
 
 
 # ─────────────────────────────────────────────────────────────
+# ★ OPTIMIZED: Build BoW for TRAINING from already-computed IDX
+#
+#   Instead of re-reading every training image from disk, we reuse
+#   the global KMeans assignments (IDX) and per-image descriptor
+#   counts (desc_counts) to slice word indices per image directly.
+# ─────────────────────────────────────────────────────────────
+def build_bow_from_idx(IDX: np.ndarray,
+                       desc_counts: list,
+                       image_labels: list,
+                       K: int):
+    """
+    Build BoW histograms for training images WITHOUT re-reading images.
+
+    Parameters
+    ----------
+    IDX          : (total_desc,) array of visual-word indices from KMeans
+    desc_counts  : list of ints — number of descriptors per training image
+                   (in the same order as image_labels)
+    image_labels : list of int label indices, one per training image
+    K            : vocabulary size
+
+    Returns
+    -------
+    BOW_array  : (N_images, K) float32
+    labels_arr : (N_images,)  int32
+    """
+    BOW_list = []
+    labels_list = []
+    offset = 0
+
+    for count, label_idx in zip(desc_counts, image_labels):
+        if count == 0:
+            BOW_list.append(np.zeros(K, dtype=np.float32))
+        else:
+            words = IDX[offset: offset + count]
+            BOW_list.append(bow_histogram(words, K))
+        labels_list.append(label_idx)
+        offset += count
+
+    return np.array(BOW_list, dtype=np.float32), np.array(labels_list, dtype=np.int32)
+
+
+# ─────────────────────────────────────────────────────────────
+# MODULE: BUILD BOW REPRESENTATION FOR TEST/INFERENCE
+#         (still needs to read images, vocabulary C is fixed)
+# ─────────────────────────────────────────────────────────────
+
+# ─────────────────────────────────────────────────────────────
+# MODULE: Process ONE image → BoW histogram (for parallel test)
+# ─────────────────────────────────────────────────────────────
+def _bow_for_one_image(path: str, label: str, label_map: dict,
+                       C: np.ndarray, K: int):
+    """
+    Worker: reads one image, extracts descriptors, assigns visual words.
+    Returns: (bow_histogram, label_idx)  — safe to call in parallel.
+    """
+    im_bgr = cv2.imread(path)
+    if im_bgr is None:
+        return np.zeros(K, dtype=np.float32), label_map[label]
+
+    im_bgr = im_prep(im_bgr, IMSIZE)
+    gray   = cv2.cvtColor(im_bgr, cv2.COLOR_BGR2GRAY)
+    rgb    = cv2.cvtColor(im_bgr, cv2.COLOR_BGR2RGB)
+
+    labels_slic, centroids = get_superpixel_labels_and_centroids(rgb)
+    if centroids.shape[0] == 0:
+        return np.zeros(K, dtype=np.float32), label_map[label]
+
+    if AUGMENT_SUPERPIXELS:
+        centroids = augment_superpixel_centroids(centroids, labels_slic)
+
+    lbp_img, lab_img, hue_img = precompute_region_features(im_bgr)
+    desc = extract_multi_features_at_point(
+        gray, centroids, labels_slic, lbp_img, lab_img, hue_img
+    )
+
+    if desc.shape[0] == 0:
+        return np.zeros(K, dtype=np.float32), label_map[label]
+
+    # Assign each descriptor to its nearest visual word
+    D     = cdist(desc.astype(np.float64), C.astype(np.float64))
+    words = D.argmin(axis=1)
+    return bow_histogram(words, K), label_map[label]
+
+
+def build_bow_representation_parallel(data_paths, label_map, C, K):
+    """
+    Parallel version of build_bow_representation.
+    Spawns one job per image; order is preserved by joblib.
+    """
+    results = Parallel(n_jobs=N_JOBS, verbose=5)(
+        delayed(_bow_for_one_image)(path, label, label_map, C, K)
+        for path, label in data_paths
+    )
+
+    BOW_list    = [r[0] for r in results]
+    labels_list = [r[1] for r in results]
+    return np.array(BOW_list, dtype=np.float32), np.array(labels_list, dtype=np.int32)
+
+def build_bow_representation_old(data_paths, label_map, C, K):
+    """
+    Build BoW histograms for a list of images using pre-computed vocabulary C.
+    Used only for the TEST set (training now uses build_bow_from_idx).
+
+    Returns: (BOW_array, labels_array)
+    """
+    BOW_list = []
+    labels_list = []
+
+    for path, label in data_paths:
+        im_bgr = cv2.imread(path)
+        if im_bgr is None:
+            continue
+
+        im_bgr = im_prep(im_bgr, IMSIZE)
+        gray = cv2.cvtColor(im_bgr, cv2.COLOR_BGR2GRAY)
+        rgb = cv2.cvtColor(im_bgr, cv2.COLOR_BGR2RGB)
+
+        labels_slic, centroids = get_superpixel_labels_and_centroids(rgb)
+        if centroids.shape[0] == 0:
+            BOW_list.append(np.zeros(K, dtype=np.float32))
+            labels_list.append(label_map[label])
+            continue
+
+        if AUGMENT_SUPERPIXELS:
+            centroids = augment_superpixel_centroids(centroids, labels_slic)
+
+        lbp_img, lab_img, hue_img = precompute_region_features(im_bgr)
+        desc = extract_multi_features_at_point(gray, centroids, labels_slic, lbp_img, lab_img, hue_img)
+
+        if desc.shape[0] == 0:
+            BOW_list.append(np.zeros(K, dtype=np.float32))
+        else:
+            D = cdist(desc.astype(np.float64), C.astype(np.float64))
+            words = D.argmin(axis=1)
+            BOW_list.append(bow_histogram(words, K))
+
+        labels_list.append(label_map[label])
+
+    return np.array(BOW_list, dtype=np.float32), np.array(labels_list, dtype=np.int32)
+
+
+# ─────────────────────────────────────────────────────────────
 # MODULE: CLASSIFIER CREATION (Random Forest)
 # ─────────────────────────────────────────────────────────────
-def create_classifier(n_estimators=RF_N_ESTIMATORS, 
+def create_classifier(n_estimators=RF_N_ESTIMATORS,
                       max_depth=RF_MAX_DEPTH,
                       min_samples_split=RF_MIN_SAMPLES,
                       random_state=42):
-    """
-    Create a RandomForestClassifier.
-    Modular for easy hyperparameter tuning.
-    """
-    clf = RandomForestClassifier(
+    return RandomForestClassifier(
         n_estimators=n_estimators,
         max_depth=max_depth,
         min_samples_split=min_samples_split,
@@ -398,56 +480,6 @@ def create_classifier(n_estimators=RF_N_ESTIMATORS,
         n_jobs=-1,
         verbose=0
     )
-    return clf
-
-
-# ─────────────────────────────────────────────────────────────
-# MODULE: BUILD BOW REPRESENTATION FOR A DATASET
-# ─────────────────────────────────────────────────────────────
-def build_bow_representation(data_paths, label_map, C, K):
-    """
-    Build BoW histograms for a list of images using pre-computed vocabulary C.
-    
-    Returns: (BOW_array, labels_array)
-    """
-    BOW_list = []
-    labels_list = []
-    
-    for i, (path, label) in enumerate(data_paths):
-        im_bgr = cv2.imread(path)
-        if im_bgr is None:
-            continue
-
-        im_bgr = im_prep(im_bgr, IMSIZE)
-        gray = cv2.cvtColor(im_bgr, cv2.COLOR_BGR2GRAY)
-
-        rgb = cv2.cvtColor(im_bgr, cv2.COLOR_BGR2RGB)
-        # SLIC segmentation + centroids (on grayscale)
-        labels, centroids = get_superpixel_labels_and_centroids(rgb)
-        
-        if centroids.shape[0] == 0:
-            BOW_list.append(np.zeros(K, dtype=np.float32))
-            labels_list.append(label_map[label])
-            continue
-            
-        # Augment if enabled
-        if AUGMENT_SUPERPIXELS:
-            centroids = augment_superpixel_centroids(centroids, labels)
-            
-        lbp_img, lab_img, hue_img = precompute_region_features(im_bgr)
-        desc = extract_multi_features_at_point(gray, centroids, labels, lbp_img, lab_img, hue_img)
-
-        if desc.shape[0] == 0:
-            BOW_list.append(np.zeros(K, dtype=np.float32))
-        else:
-            # Nearest centroid assignment (Euclidean distance)
-            D = cdist(desc.astype(np.float64), C.astype(np.float64))
-            words = D.argmin(axis=1)
-            BOW_list.append(bow_histogram(words, K))
-
-        labels_list.append(label_map[label])
-    
-    return np.array(BOW_list, dtype=np.float32), np.array(labels_list, dtype=np.int32)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -455,84 +487,82 @@ def build_bow_representation(data_paths, label_map, C, K):
 # ─────────────────────────────────────────────────────────────
 if __name__ == "__main__":
 
-    # Load both splits using the folder-based loader
     print("=== Loading dataset paths ===")
     train_data, class_names = load_dataset_paths(TRAIN_ROOT)
     test_data, _ = load_dataset_paths(TEST_ROOT)
 
-    # Build label map: class_name -> integer index
     label_map = {name: i for i, name in enumerate(class_names)}
-    # Drop test images whose class was not seen at training time
     test_data = [(p, l) for p, l in test_data if l in label_map]
 
     n_classes = len(class_names)
     print(f"Classes: {class_names}")
-    print(f"Feature dim: {FEATURE_DIM} (SIFT:{128} + LBP:{LBP_BINS} + Color:4)")
-    print(f"Superpixel augmentation: {AUGMENT_SUPERPIXELS} ({AUG_N_SAMPLES} samples, std={AUG_STD_DEV})")
+    print(f"Feature dim: {FEATURE_DIM} (SIFT:128 + LBP:{LBP_BINS} + Color:4)")
+    print(f"Superpixel augmentation: {AUGMENT_SUPERPIXELS}")
     print(f"Multiprocessing: {USE_MULTIPROCESSING} (n_jobs={N_JOBS})")
     if N_JOBS == -1:
         print(f"  → Will use all {multiprocessing.cpu_count()} CPU cores")
 
-    # ── FEATURE EXTRACTION + VOCABULARY (cached) ─────────
+    # ── FEATURE EXTRACTION + VOCABULARY (cached) ─────────────────────
     if not os.path.exists(CACHE_FILE):
 
-        # ── Extract multi-feature descriptors from ALL training images ───
-        print("\n=== Estrazione features multi-sorgente (SIFT + LBP + Color) ===")
-        all_desc = []      # list of (M_i, FEATURE_DIM) arrays
-        all_labels = []    # parallel list of integer class indices
+        # ── Step A: Extract descriptors from ALL training images (ONCE) ──
+        print("\n=== Feature extraction (SIFT + LBP + Color) ===")
+        all_desc = []       # per-image descriptor arrays
+        image_labels = []   # integer label per image
+        desc_counts = []    # number of descriptors per image  ← NEW
 
         t0 = time.time()
-        
+
         if USE_MULTIPROCESSING:
-            print(f"  → Running parallel extraction with {N_JOBS} jobs...")
-            
+            print(f"  → Parallel extraction with {N_JOBS} jobs...")
             results = Parallel(n_jobs=N_JOBS, verbose=10)(
                 delayed(extract_image_with_label)(path, label, label_map)
                 for path, label in train_data
             )
-            
-            # Unpack results
             for desc, label_idx, path in results:
                 if desc.shape[0] == 0:
                     print(f"  WARNING: no descriptors for {path}")
-                    continue
                 all_desc.append(desc)
-                all_labels.append(np.full(len(desc), label_idx, dtype=np.int32))
+                image_labels.append(label_idx)
+                desc_counts.append(desc.shape[0])   # track count even if 0
         else:
             for i, (path, label) in enumerate(train_data):
                 desc = image_to_descriptors(path)
                 if desc.shape[0] == 0:
                     print(f"  WARNING: no descriptors for {path}")
-                    continue
                 all_desc.append(desc)
-                all_labels.append(np.full(len(desc), label_map[label], dtype=np.int32))
+                image_labels.append(label_map[label])
+                desc_counts.append(desc.shape[0])
                 if i % 20 == 0:
                     print(f"  {i}/{len(train_data)} images processed...")
 
-        print(f"  Done in {time.time()-t0:.1f}s")
+        print(f"  Extraction done in {time.time()-t0:.1f}s")
 
-        features = np.vstack(all_desc)       # (total_desc, FEATURE_DIM)
-        desc_labels = np.concatenate(all_labels)  # (total_desc,)
+        # Stack only non-empty descriptor arrays for KMeans
+        valid_desc = [d for d in all_desc if d.shape[0] > 0]
+        features = np.vstack(valid_desc)       # (total_desc, FEATURE_DIM)
         print(f"  Total descriptors: {features.shape[0]} | Dim: {features.shape[1]}")
 
-        # ── K-Means vocabulary ───────────────────────────────────────
+        # ── Step B: Build vocabulary via K-Means ─────────────────────────
         print(f"\n=== Clustering (K={K}) ===")
         t0 = time.time()
         kmeans = KMeans(n_clusters=K, random_state=42, n_init=5, max_iter=300)
         IDX = kmeans.fit_predict(features)    # visual word per descriptor
-        C = kmeans.cluster_centers_           # (K, FEATURE_DIM) — the vocabulary
+        C = kmeans.cluster_centers_           # (K, FEATURE_DIM) — vocabulary
         print(f"  Done in {time.time()-t0:.1f}s")
 
-        # ── BoW histograms for training set ──────────────────────────
-        print("\n=== Rappresentazione BOW training ===")
+        # ── Step C: Build BoW for TRAINING directly from IDX  ←  OPTIMIZED ──
+        #   No image re-reads! We just slice IDX using desc_counts.
+        #   Images with 0 descriptors receive a zero histogram automatically.
+        print("\n=== Building training BoW (reusing KMeans IDX — no re-extraction) ===")
         t0 = time.time()
-        BOW_tr, labels_tr = build_bow_representation(train_data, label_map, C, K)
+        BOW_tr, labels_tr = build_bow_from_idx(IDX, desc_counts, image_labels, K)
         print(f"  Done in {time.time()-t0:.1f}s")
         print(f"  BOW_tr shape: {BOW_tr.shape}")
 
-        # ── Cache ────────────────────────────────────────────────────
+        # ── Cache ─────────────────────────────────────────────────────────
         np.savez(CACHE_FILE, BOW_tr=BOW_tr, labels_tr=labels_tr, C=C)
-        print(f"  Saved cache -> {CACHE_FILE}")
+        print(f"  Saved cache → {CACHE_FILE}")
 
     else:
         print(f"\nLoading cached data from {CACHE_FILE}...")
@@ -542,33 +572,27 @@ if __name__ == "__main__":
         C = data["C"]
         print(f"  BOW_tr: {BOW_tr.shape}  |  C: {C.shape}")
 
-    # ── TRAIN CLASSIFIER ─────────────────────────────────────────────
-    print("\n=== Addestramento Random Forest Ensemble ===")
+    # ── TRAIN CLASSIFIER ─────────────────────────────────────────────────
+    print("\n=== Training Random Forest ===")
     t0 = time.time()
-
-    clf = create_classifier(
-        n_estimators=RF_N_ESTIMATORS,
-        max_depth=RF_MAX_DEPTH,
-        min_samples_split=RF_MIN_SAMPLES,
-        random_state=42
-    )
+    clf = create_classifier()
     clf.fit(BOW_tr, labels_tr)
     print(f"  Done in {time.time()-t0:.1f}s")
 
-    # ── BOW HISTOGRAMS FOR TEST SET ──────────────────────────────────
-    print("\n=== Rappresentazione BOW test ===")
+    # ── BOW HISTOGRAMS FOR TEST SET ───────────────────────────────────────
+    print("\n=== Building test BoW ===")
     t0 = time.time()
-    BOW_te, labels_te = build_bow_representation(test_data, label_map, C, K)
+    BOW_te, labels_te = build_bow_representation_parallel(test_data, label_map, C, K)
     print(f"  Done in {time.time()-t0:.1f}s")
     print(f"  BOW_te shape: {BOW_te.shape}")
 
-    # ── CLASSIFY TEST SET ────────────────────────────────────────────
-    print("\n=== Classificazione test set ===")
+    # ── CLASSIFY TEST SET ─────────────────────────────────────────────────
+    print("\n=== Classification ===")
     t0 = time.time()
     predicted_class = clf.predict(BOW_te)
     print(f"  Done in {time.time()-t0:.1f}s")
 
-    # ── PERFORMANCE (normalized confusion matrix) ────────────────────
+    # ── PERFORMANCE ───────────────────────────────────────────────────────
     CM = confusion_matrix(labels_te, predicted_class)
     CM_norm = CM.astype(np.float64) / CM.sum(axis=1, keepdims=True)
     accuracy = np.diag(CM_norm).mean()
@@ -577,7 +601,7 @@ if __name__ == "__main__":
     print(np.round(CM_norm, 3))
     print(f"\nAccuracy (mean diagonal): {accuracy:.4f}  ({accuracy*100:.2f}%)")
 
-    # ── PLOT ─────────────────────────────────────────────────────────
+    # ── PLOT ──────────────────────────────────────────────────────────────
     fig, ax = plt.subplots(figsize=(max(8, n_classes * 0.9), max(7, n_classes * 0.85)))
     im = ax.imshow(CM_norm, interpolation="nearest", cmap="Blues", vmin=0, vmax=1)
     plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
@@ -599,4 +623,4 @@ if __name__ == "__main__":
     plt.tight_layout()
     plt.savefig("confusion_matrix.png", dpi=130)
     plt.show()
-    print("Saved -> confusion_matrix.png")
+    print("Saved → confusion_matrix.png")
