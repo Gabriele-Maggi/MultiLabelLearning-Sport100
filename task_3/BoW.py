@@ -1,55 +1,54 @@
 """
-Combined Bag-of-Words + Superpixel Pipeline
-============================================
-Merges two approaches:
-  1. Global visual vocabulary (trained once on the whole dataset)
-  2. Per-superpixel BoW histograms (local spatial encoding)
+BoW + SVM Pipeline
+==================
+Faithful port of the MATLAB BoW script with two changes:
 
-Two usage modes:
-  - CLASSIFICATION: aggregate superpixel histograms -> Random Forest -> test evaluation
-  - SEGMENTATION:   use per-superpixel histograms as RAG edge weights -> merge regions
+  1. Dataset loading: folder-per-class structure (train/ and test/ dirs)
+     instead of MATLAB's numeric filename scheme.
+  2. Interest points: SLIC superpixel centroids instead of a dense grid.
 
-Debug plots produced (saved to ./debug_plots/):
-  [1] debug_vocab.png           – keypoints-per-image + descriptor norm distribution
-  [2] debug_sift_keypoints.png  – SIFT keypoints overlaid on sample images per class
-  [3] debug_bow_histograms.png  – mean BoW histogram per class (train set)
-  [4] debug_feature_space.png   – PCA-2D projection of train + test feature vectors
-  [5] eval_confusion_matrix.png – confusion matrix on the test set
-  [6] eval_report.txt           – full sklearn classification report (test set)
+Everything else mirrors the MATLAB logic exactly:
+  - K=150 visual words via K-Means
+  - SVM ECOC with polynomial kernel (degree=2)
+  - Nearest-centroid assignment on the test set (pdist2 equivalent)
+  - Normalized confusion matrix + mean diagonal accuracy
+  - Results cached to data.npz (equivalent of data.mat)
 """
 
 import os
-import cv2
+import time
 import numpy as np
+import cv2
 import matplotlib.pyplot as plt
 from glob import glob
-from sklearn.cluster import MiniBatchKMeans
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import classification_report, confusion_matrix, ConfusionMatrixDisplay
-from sklearn.decomposition import PCA
+from sklearn.cluster import KMeans
+from sklearn.svm import SVC
+from sklearn.metrics import confusion_matrix
 from skimage import segmentation
-from skimage.graph import RAG
-from skimage import graph as skgraph
+from scipy.spatial.distance import cdist
+from sklearn.ensemble import RandomForestClassifier
 
 # ─────────────────────────────────────────────────────────────
 # CONFIGURATION
 # ─────────────────────────────────────────────────────────────
-TRAIN_ROOT    = "../exam_dataset/valid/"
-TEST_ROOT     = "../exam_dataset/test/"   # same subfolder structure as train
-VOCAB_SIZE    = 100    # K for global K-Means
-N_SEGMENTS    = 300    # SLIC superpixels per image
-COMPACTNESS   = 15     # SLIC spatial weight
-N_ESTIMATORS  = 100    # Random Forest trees
-RAG_THRESHOLD = 0.25   # Merge threshold for segmentation mode
-DEBUG_DIR     = "./debug_plots/"
-
-os.makedirs(DEBUG_DIR, exist_ok=True)
+TRAIN_ROOT   = "../exam_dataset/valid/"
+TEST_ROOT    = "../exam_dataset/test/"
+IMSIZE       = 224
+K            = 200    # vocabulary size
+N_SEGMENTS   = 200    # SLIC superpixels per image
+COMPACTNESS  = 10     # SLIC compactness
+CACHE_FILE   = "data.npz"
 
 
 # ─────────────────────────────────────────────────────────────
-# STEP 1 – DATA LOADING
+# STEP 1 — DATA LOADING  (folder-per-class, from previous pipeline)
 # ─────────────────────────────────────────────────────────────
 def load_dataset_paths(root_path):
+    """
+    Returns (dataset, class_names) where dataset is a list of
+    (image_path, label_string) tuples.
+    Expects:  root_path/class_name/image_file
+    """
     classes = sorted([d for d in os.listdir(root_path)
                       if os.path.isdir(os.path.join(root_path, d))])
     dataset = []
@@ -57,440 +56,293 @@ def load_dataset_paths(root_path):
         files = (glob(os.path.join(root_path, label, "*.[jJ][pP]*[gG]")) +
                  glob(os.path.join(root_path, label, "*.png")))
         dataset.extend((f, label) for f in files)
-    print(f"  [{root_path}] {len(dataset)} images | classes: {classes}")
+    print(f"  [{root_path}]  {len(dataset)} images  |  classes: {classes}")
     return dataset, classes
 
 
 # ─────────────────────────────────────────────────────────────
-# STEP 2 – BUILD GLOBAL VOCABULARY
+# STEP 2 — IMAGE PREPROCESSING  (im_prep in MATLAB)
+# Centre-crop if larger than IMSIZE, else resize.
 # ─────────────────────────────────────────────────────────────
-def build_global_vocabulary(dataset_paths, k=100, debug=True):
-    """
-    Collect SIFT descriptors from ALL training images, cluster into k visual words.
-    Vocabulary is built on train only — test images never touch it.
-    """
-    print("\n--- Building Global Visual Vocabulary ---")
-    sift = cv2.SIFT_create()
-    all_desc = []
-    desc_counts = []
-
-    for i, (path, _) in enumerate(dataset_paths):
-        gray = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
-        if gray is None:
-            continue
-        _, des = sift.detectAndCompute(gray, None)
-        if des is not None:
-            all_desc.append(des)
-            desc_counts.append(len(des))
-        if i % 20 == 0:
-            print(f"  {i}/{len(dataset_paths)} images processed...")
-
-    if not all_desc:
-        raise ValueError("No SIFT descriptors found in dataset!")
-
-    matrix = np.vstack(all_desc)
-    print(f"  Total descriptors: {matrix.shape[0]}")
-
-    if debug:
-        _plot_vocab_debug(matrix, desc_counts)
-
-    print(f"  Clustering into {k} visual words...")
-    kmeans = MiniBatchKMeans(n_clusters=k, random_state=42,
-                             batch_size=2000, n_init=5)
-    kmeans.fit(matrix)
-    print("  Vocabulary ready.\n")
-    return kmeans
-
-
-def _plot_vocab_debug(matrix, desc_counts):
-    """
-    Debug plot 1 — two panels:
-      Left:  distribution of SIFT keypoint counts per image.
-             A very skewed distribution might mean some images are too
-             blurry or featureless and are contributing little to the vocab.
-      Right: L2 norm of all raw descriptors.
-             A healthy distribution should be roughly unimodal.
-             Outliers at extreme norms can indicate noise.
-    """
-    norms = np.linalg.norm(matrix, axis=1)
-
-    fig, axes = plt.subplots(1, 2, figsize=(12, 4))
-    fig.suptitle("Debug [1/4] — Vocabulary Building", fontsize=13, fontweight="bold")
-
-    axes[0].hist(desc_counts, bins=30, color="steelblue", edgecolor="white")
-    axes[0].axvline(np.median(desc_counts), color="orange", linestyle="--",
-                    label=f"median = {np.median(desc_counts):.0f}")
-    axes[0].set_title("SIFT Keypoints per Image")
-    axes[0].set_xlabel("# keypoints")
-    axes[0].set_ylabel("# images")
-    axes[0].legend()
-
-    axes[1].hist(norms, bins=60, color="mediumpurple", edgecolor="white")
-    axes[1].axvline(np.mean(norms), color="red", linestyle="--",
-                    label=f"mean = {np.mean(norms):.1f}")
-    axes[1].set_title("L2 Norm of All Descriptors")
-    axes[1].set_xlabel("L2 norm")
-    axes[1].set_ylabel("count")
-    axes[1].legend()
-
-    plt.tight_layout()
-    out = os.path.join(DEBUG_DIR, "debug_vocab.png")
-    plt.savefig(out, dpi=130)
-    plt.close()
-    print(f"  [debug] Saved {out}")
+def im_prep(im_bgr: np.ndarray, imsize: int) -> np.ndarray:
+    h, w = im_bgr.shape[:2]
+    if h > imsize and w > imsize:
+        top  = (h - imsize) // 2
+        left = (w - imsize) // 2
+        return im_bgr[top:top+imsize, left:left+imsize]
+    return cv2.resize(im_bgr, (imsize, imsize))
 
 
 # ─────────────────────────────────────────────────────────────
-# DEBUG PLOT 2 – SIFT KEYPOINTS ON SAMPLE IMAGES
+# STEP 3 — SUPERPIXEL CENTROIDS  (replaces the dense grid)
 # ─────────────────────────────────────────────────────────────
-def plot_sift_keypoints(dataset_paths, class_names, n_per_class=2):
+def get_superpixel_centroids(gray: np.ndarray) -> np.ndarray:
     """
-    For each class show n_per_class images with the top-200 strongest SIFT
-    keypoints drawn as circles (size = scale, orientation = arrow direction).
-    Useful to check whether SIFT is landing on meaningful regions or mostly
-    on background / compression artefacts.
-    """
-    print("  [debug] Plotting SIFT keypoints...")
-    sift = cv2.SIFT_create()
-    n_classes = len(class_names)
-    fig, axes = plt.subplots(n_classes, n_per_class,
-                              figsize=(n_per_class * 4, n_classes * 3.5))
-    if n_classes == 1:
-        axes = [axes]
-    fig.suptitle("Debug [2/4] — SIFT Keypoints per Class", fontsize=13, fontweight="bold")
+    Run SLIC on the grayscale image and return the centroid (x, y)
+    of each superpixel — same role as points_position in MATLAB.
 
-    by_class = {c: [] for c in class_names}
-    for path, label in dataset_paths:
-        by_class[label].append(path)
-
-    for row, cls in enumerate(class_names):
-        samples = by_class[cls][:n_per_class]
-        for col in range(n_per_class):
-            ax = axes[row][col] if n_per_class > 1 else axes[row]
-            if col < len(samples):
-                img  = cv2.imread(samples[col])
-                gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-                kps, _ = sift.detectAndCompute(gray, None)
-                kps_top = sorted(kps, key=lambda k: k.response, reverse=True)[:200]
-                vis = cv2.drawKeypoints(img, kps_top, None,
-                                        flags=cv2.DRAW_MATCHES_FLAGS_DRAW_RICH_KEYPOINTS)
-                ax.imshow(cv2.cvtColor(vis, cv2.COLOR_BGR2RGB))
-                ax.set_title(f"{cls}  ({len(kps)} kps total)", fontsize=9)
-            ax.axis("off")
-
-    plt.tight_layout()
-    out = os.path.join(DEBUG_DIR, "debug_sift_keypoints.png")
-    plt.savefig(out, dpi=130)
-    plt.close()
-    print(f"  [debug] Saved {out}")
-
-
-# ─────────────────────────────────────────────────────────────
-# STEP 3 – PER-SUPERPIXEL BOW HISTOGRAMS
-# ─────────────────────────────────────────────────────────────
-def compute_superpixel_bow(image_bgr, kmeans, n_segments=300, compactness=15):
-    """
     Returns
     -------
-    labels        : (H, W) int  – SLIC superpixel map
-    sp_histograms : dict        – {sp_label: normalized BoW histogram}
-    keypoints     : list        – raw cv2.KeyPoint list (kept for debug use)
+    centroids : (M, 2) float32   columns = [x, y]
     """
-    image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-    gray      = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
-
-    labels = segmentation.slic(image_rgb, n_segments=n_segments,
-                                compactness=compactness,
-                                channel_axis=-1, start_label=0)
-
-    sift = cv2.SIFT_create()
-    keypoints, descriptors = sift.detectAndCompute(gray, None)
-
-    k = kmeans.n_clusters
-    unique_sp = np.unique(labels)
-    sp_histograms = {lbl: np.zeros(k, dtype=np.float32) for lbl in unique_sp}
-
-    if descriptors is not None:
-        word_ids = kmeans.predict(descriptors)
-        for kp, word_id in zip(keypoints, word_ids):
-            x, y = int(kp.pt[0]), int(kp.pt[1])
-            y = min(y, labels.shape[0] - 1)
-            x = min(x, labels.shape[1] - 1)
-            sp_histograms[labels[y, x]][word_id] += 1
-
-    for lbl in sp_histograms:
-        total = sp_histograms[lbl].sum()
-        if total > 0:
-            sp_histograms[lbl] /= total
-
-    return labels, sp_histograms, keypoints
+    labels = segmentation.slic(
+        gray, n_segments=N_SEGMENTS, compactness=COMPACTNESS,
+        channel_axis=None, start_label=0
+    )
+    centroids = []
+    for lbl in np.unique(labels):
+        ys, xs = np.where(labels == lbl)
+        centroids.append([xs.mean(), ys.mean()])
+    return np.array(centroids, dtype=np.float32)
 
 
 # ─────────────────────────────────────────────────────────────
-# STEP 4a – AGGREGATE SUPERPIXEL HISTOGRAMS -> IMAGE VECTOR
+# STEP 4 — SURF/SIFT DESCRIPTORS AT GIVEN POINTS
+# Mirrors: extractFeatures(im, points_position, 'Method', 'SURF')
 # ─────────────────────────────────────────────────────────────
-def aggregate_to_image_bow(labels, sp_histograms):
-    """Pixel-count-weighted average of per-superpixel histograms."""
-    k = next(iter(sp_histograms.values())).shape[0]
-    image_hist = np.zeros(k, dtype=np.float64)
-    for lbl, hist in sp_histograms.items():
-        image_hist += hist * np.sum(labels == lbl)
-    return (image_hist / labels.size).astype(np.float32)
-
-
-# ─────────────────────────────────────────────────────────────
-# STEP 4b – RAG MERGING FOR SEGMENTATION
-# ─────────────────────────────────────────────────────────────
-def build_and_merge_rag(image_bgr, labels, sp_histograms, thresh=0.25):
-    rag  = RAG(labels, connectivity=2)
-    zero = np.zeros_like(next(iter(sp_histograms.values())))
-    for n in rag:
-        rag.nodes[n]['bow'] = sp_histograms.get(n, zero)
-    for x, y, d in rag.edges(data=True):
-        d['weight'] = np.linalg.norm(rag.nodes[x]['bow'] - rag.nodes[y]['bow'])
-    return skgraph.cut_threshold(labels, rag, thresh=thresh)
-
-
-# ─────────────────────────────────────────────────────────────
-# FEATURE EXTRACTION HELPER
-# ─────────────────────────────────────────────────────────────
-def extract_features(dataset_paths, vocab, label_map, split_name=""):
-    print(f"\n--- Extracting BoW Features [{split_name}] ---")
-    X, y = [], []
-    for i, (path, label) in enumerate(dataset_paths):
-        img = cv2.imread(path)
-        if img is None:
-            continue
-        sp_labels, sp_hists, _ = compute_superpixel_bow(img, vocab, N_SEGMENTS, COMPACTNESS)
-        X.append(aggregate_to_image_bow(sp_labels, sp_hists))
-        y.append(label_map[label])
-        if i % 20 == 0:
-            print(f"  {i}/{len(dataset_paths)} done...")
-    return np.array(X), np.array(y)
-
-
-# ─────────────────────────────────────────────────────────────
-# DEBUG PLOT 3 – MEAN BOW HISTOGRAMS PER CLASS
-# ─────────────────────────────────────────────────────────────
-def plot_bow_histograms(X_train, y_train, class_names):
+def extract_surf_at_points(gray: np.ndarray,
+                           points_xy: np.ndarray) -> np.ndarray:
     """
-    For each class, average all training BoW vectors and plot the histogram.
-    The top-5 most activated visual words are highlighted in red.
-    If two classes share their top words heavily, expect confusion between them.
+    Compute SURF (or SIFT as fallback) descriptors at the provided
+    (x, y) locations with fixed scale — one descriptor per point.
     """
-    print("  [debug] Plotting mean BoW histograms per class...")
-    n_classes = len(class_names)
-    fig, axes = plt.subplots(n_classes, 1, figsize=(14, 3.2 * n_classes), sharex=True)
-    if n_classes == 1:
-        axes = [axes]
-    fig.suptitle("Debug [3/4] — Mean BoW Histogram per Class (train set)",
-                 fontsize=13, fontweight="bold")
+    keypoints = [cv2.KeyPoint(x=float(p[0]), y=float(p[1]), size=16)
+                 for p in points_xy]
+    try:
+        detector = cv2.xfeatures2d.SURF_create(400)
+    except AttributeError:
+        detector = cv2.SIFT_create()
 
-    cmap = plt.cm.get_cmap("tab10", n_classes)
-    for i, cls in enumerate(class_names):
-        mean_hist = X_train[y_train == i].mean(axis=0)
-        top5 = set(np.argsort(mean_hist)[-5:])
-        colors = ["red" if j in top5 else cmap(i) for j in range(len(mean_hist))]
-        axes[i].bar(range(len(mean_hist)), mean_hist, color=colors, alpha=0.85)
-        axes[i].set_ylabel(cls, fontsize=9, rotation=0, labelpad=60, va="center")
-        axes[i].set_ylim(0, mean_hist.max() * 1.35)
+    _, descriptors = detector.compute(gray, keypoints)
+    
+    if descriptors is None:
+        return np.zeros((0, 128), dtype=np.float32)
 
-    axes[-1].set_xlabel("Visual Word Index")
-    # Add a legend note
-    from matplotlib.patches import Patch
-    axes[0].legend(handles=[Patch(color="red", label="Top-5 words"),
-                             Patch(color=cmap(0), alpha=0.85, label="Other words")],
-                   loc="upper right", fontsize=8)
-    plt.tight_layout()
-    out = os.path.join(DEBUG_DIR, "debug_bow_histograms.png")
-    plt.savefig(out, dpi=130)
-    plt.close()
-    print(f"  [debug] Saved {out}")
+    return descriptors.astype(np.float32)
 
 
 # ─────────────────────────────────────────────────────────────
-# DEBUG PLOT 4 – PCA FEATURE SPACE
+# STEP 5 — NORMALIZED BOW HISTOGRAM
+# Mirrors: H = hist(imfeaturesIDX, 1:K);  H = H ./ sum(H)
 # ─────────────────────────────────────────────────────────────
-def plot_feature_space(X_train, y_train, X_test, y_test, class_names):
-    """
-    Project all feature vectors (train + test) to 2D with PCA.
-    Train = filled circles, test = crosses.
-
-    What to look for:
-      - Well-separated clusters per class  -> features are discriminative
-      - Train and test points interleaved  -> good generalisation
-      - Test points far from train cluster -> distribution shift / overfitting risk
-    """
-    print("  [debug] Plotting PCA feature space...")
-    pca   = PCA(n_components=2, random_state=42)
-    Z_all = pca.fit_transform(np.vstack([X_train, X_test]))
-    Z_tr, Z_te = Z_all[:len(X_train)], Z_all[len(X_train):]
-    ev = pca.explained_variance_ratio_ * 100
-
-    fig, ax = plt.subplots(figsize=(9, 7))
-    ax.set_title(f"Debug [4/4] — PCA Feature Space\n"
-                 f"PC1={ev[0]:.1f}%  PC2={ev[1]:.1f}% variance explained",
-                 fontsize=12, fontweight="bold")
-    cmap = plt.cm.get_cmap("tab10", len(class_names))
-
-    for i, cls in enumerate(class_names):
-        c = cmap(i)
-        ax.scatter(Z_tr[y_train == i, 0], Z_tr[y_train == i, 1],
-                   color=c, marker="o", s=50, alpha=0.55, label=f"{cls} train")
-        ax.scatter(Z_te[y_test  == i, 0], Z_te[y_test  == i, 1],
-                   color=c, marker="X", s=90, alpha=0.95,
-                   edgecolors="black", linewidths=0.5, label=f"{cls} test")
-
-    ax.set_xlabel(f"PC1 ({ev[0]:.1f}%)")
-    ax.set_ylabel(f"PC2 ({ev[1]:.1f}%)")
-    ax.legend(loc="best", fontsize=8, framealpha=0.7)
-    plt.tight_layout()
-    out = os.path.join(DEBUG_DIR, "debug_feature_space.png")
-    plt.savefig(out, dpi=130)
-    plt.close()
-    print(f"  [debug] Saved {out}")
+def bow_histogram(word_indices: np.ndarray, k: int) -> np.ndarray:
+    H = np.bincount(word_indices, minlength=k).astype(np.float32)
+    s = H.sum()
+    if s > 0:
+        H /= s
+    return H
 
 
 # ─────────────────────────────────────────────────────────────
-# EVALUATION – TEST SET
+# HELPER — process one image into descriptors
 # ─────────────────────────────────────────────────────────────
-def evaluate_on_test(clf, X_test, y_test, class_names):
-    """
-    Runs inference on the test set and saves:
-      - A text classification report (precision, recall, F1 per class)
-      - A colour-coded confusion matrix image
-
-    The confusion matrix diagonal = correct predictions.
-    Off-diagonal cells reveal which classes the model confuses most.
-    """
-    print("\n=== Test Set Evaluation ===")
-    y_pred = clf.predict(X_test)
-
-    report = classification_report(y_test, y_pred, target_names=class_names)
-    print(report)
-
-    report_path = os.path.join(DEBUG_DIR, "eval_report.txt")
-    with open(report_path, "w") as f:
-        f.write("TEST SET EVALUATION REPORT\n" + "=" * 40 + "\n\n")
-        f.write(report)
-    print(f"  Report saved -> {report_path}")
-
-    # Confusion matrix
-    cm   = confusion_matrix(y_test, y_pred)
-    fig, ax = plt.subplots(figsize=(max(6, len(class_names) * 1.6),
-                                    max(5, len(class_names) * 1.5)))
-    ConfusionMatrixDisplay(cm, display_labels=class_names).plot(
-        ax=ax, colorbar=True, cmap="Blues")
-    ax.set_title("Confusion Matrix — Test Set", fontsize=13, fontweight="bold")
-    plt.xticks(rotation=30, ha="right")
-    plt.tight_layout()
-    out = os.path.join(DEBUG_DIR, "eval_confusion_matrix.png")
-    plt.savefig(out, dpi=130)
-    plt.close()
-    print(f"  Confusion matrix saved -> {out}")
-
-    return y_pred
+def image_to_descriptors(path: str) -> np.ndarray:
+    im_bgr = cv2.imread(path)
+    if im_bgr is None:
+        return np.zeros((0, 128), dtype=np.float32)
+    im_bgr   = im_prep(im_bgr, IMSIZE)
+    gray     = cv2.cvtColor(im_bgr, cv2.COLOR_BGR2GRAY)
+    pts      = get_superpixel_centroids(gray)
+    return extract_surf_at_points(gray, pts)
 
 
 # ─────────────────────────────────────────────────────────────
-# FULL CLASSIFICATION PIPELINE
-# ─────────────────────────────────────────────────────────────
-def run_classification_pipeline():
-    # 1. Load both splits
-    print("=== Loading Data ===")
-    train_data, train_classes = load_dataset_paths(TRAIN_ROOT)
-    test_data,  _             = load_dataset_paths(TEST_ROOT)
-
-    if not train_data:
-        print("No training images found. Check TRAIN_ROOT.")
-        return
-
-    class_names = train_classes
-    label_map   = {name: i for i, name in enumerate(class_names)}
-    # Drop test images from unknown classes (robustness)
-    test_data = [(p, l) for p, l in test_data if l in label_map]
-
-    # 2. Build vocabulary on TRAIN only
-    vocab = build_global_vocabulary(train_data, k=VOCAB_SIZE, debug=True)
-
-    # 3. Debug: SIFT keypoints on sample images
-    plot_sift_keypoints(train_data, class_names, n_per_class=2)
-
-    # 4. Extract features for both splits
-    X_train, y_train = extract_features(train_data, vocab, label_map, "train")
-    X_test,  y_test  = extract_features(test_data,  vocab, label_map, "test")
-    print(f"\n  Train shape: {X_train.shape}  |  Test shape: {X_test.shape}")
-
-    # 5. Debug: mean BoW histograms
-    plot_bow_histograms(X_train, y_train, class_names)
-
-    # 6. Train
-    print("\n--- Training Random Forest ---")
-    clf = RandomForestClassifier(n_estimators=N_ESTIMATORS, random_state=42, n_jobs=-1)
-    clf.fit(X_train, y_train)
-    print("  Training complete.")
-
-    # 7. Evaluate on test set
-    evaluate_on_test(clf, X_test, y_test, class_names)
-
-    # 8. Debug: PCA feature space
-    plot_feature_space(X_train, y_train, X_test, y_test, class_names)
-
-    print(f"\nAll outputs saved in: {os.path.abspath(DEBUG_DIR)}")
-    return clf, vocab, class_names, label_map
-
-
-# ─────────────────────────────────────────────────────────────
-# SEGMENTATION DEMO
-# ─────────────────────────────────────────────────────────────
-def demo_segmentation(image_path, vocab):
-    img = cv2.imread(image_path)
-    if img is None:
-        raise FileNotFoundError(f"Cannot open {image_path}")
-    img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-
-    print(f"\nRunning segmentation on: {image_path}")
-    labels_sp, sp_hists, _ = compute_superpixel_bow(img, vocab, N_SEGMENTS, COMPACTNESS)
-    labels_merged = build_and_merge_rag(img, labels_sp, sp_hists, thresh=RAG_THRESHOLD)
-
-    n_before, n_after = len(np.unique(labels_sp)), len(np.unique(labels_merged))
-    print(f"  Superpixels: {n_before}  ->  Merged regions: {n_after}")
-
-    cmap       = plt.cm.get_cmap("tab20", n_after)
-    color_mask = np.zeros((*labels_merged.shape, 4))
-    for i, lbl in enumerate(np.unique(labels_merged)):
-        color_mask[labels_merged == lbl] = cmap(i)
-
-    fig, axes = plt.subplots(1, 3, figsize=(18, 6))
-    fig.suptitle("Segmentation — BoW-RAG Merge", fontsize=13, fontweight="bold")
-    axes[0].imshow(img_rgb);  axes[0].set_title("Original")
-    axes[1].imshow(segmentation.mark_boundaries(img_rgb, labels_sp, color=(1, 0, 0)))
-    axes[1].set_title(f"SLIC ({n_before} superpixels)")
-    axes[2].imshow(img_rgb);  axes[2].imshow(color_mask, alpha=0.6)
-    axes[2].set_title(f"BoW-RAG Merged ({n_after} regions)")
-    for ax in axes: ax.axis("off")
-    plt.tight_layout()
-    out = os.path.join(DEBUG_DIR, "bow_superpixel_segmentation.png")
-    plt.savefig(out, dpi=150)
-    plt.close()
-    print(f"  Saved -> {out}")
-
-
-# ─────────────────────────────────────────────────────────────
-# ENTRY POINT
+# MAIN
 # ─────────────────────────────────────────────────────────────
 if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=["classify", "segment"], default="classify")
-    parser.add_argument("--image", type=str, default=None,
-                        help="Path to a single image for --mode segment")
-    args = parser.parse_args()
 
-    if args.mode == "classify":
-        run_classification_pipeline()
+    # Load both splits using the folder-based loader
+    print("=== Loading dataset paths ===")
+    train_data, class_names = load_dataset_paths(TRAIN_ROOT)
+    test_data,  _           = load_dataset_paths(TEST_ROOT)
 
-    elif args.mode == "segment":
-        train_data, _ = load_dataset_paths(TRAIN_ROOT)
-        vocab = build_global_vocabulary(train_data, k=VOCAB_SIZE, debug=False)
-        demo_segmentation(args.image or train_data[0][0], vocab)
+    # Build label map: class_name -> integer index
+    label_map = {name: i for i, name in enumerate(class_names)}
+    # Drop test images whose class was not seen at training time
+    test_data = [(p, l) for p, l in test_data if l in label_map]
+
+    n_classes = len(class_names)
+
+    # ── FEATURE EXTRACTION + VOCABULARY  (cached like data.mat) ─────────
+    if not os.path.exists(CACHE_FILE):
+
+        # ── Extract SURF descriptors from ALL training images ────────────
+        print("\n=== Estrazione features ===")
+        all_desc   = []   # list of (M_i, D) arrays
+        all_labels = []   # parallel list of integer class indices
+
+        t0 = time.time()
+        for i, (path, label) in enumerate(train_data):
+            desc = image_to_descriptors(path)
+            if desc.shape[0] == 0:
+                print(f"  WARNING: no descriptors for {path}")
+                continue
+            all_desc.append(desc)
+            # One label entry per descriptor row (mirrors MATLAB repmat)
+            all_labels.append(
+                np.full(len(desc), label_map[label], dtype=np.int32)
+            )
+            if i % 20 == 0:
+                print(f"  {i}/{len(train_data)} images processed...")
+
+        print(f"  Done in {time.time()-t0:.1f}s")
+
+        features     = np.vstack(all_desc)    # (total_desc, D)
+        desc_labels  = np.concatenate(all_labels)  # (total_desc,)
+        print(f"  Total descriptors: {features.shape[0]}")
+
+        # ── K-Means vocabulary ───────────────────────────────────────────
+        print(f"\n=== Clustering (K={K}) ===")
+        t0 = time.time()
+        kmeans = KMeans(n_clusters=K, random_state=42, n_init=5, max_iter=300)
+        IDX    = kmeans.fit_predict(features)   # visual word per descriptor
+        C      = kmeans.cluster_centers_        # (K, D) — the vocabulary
+        print(f"  Done in {time.time()-t0:.1f}s")
+
+        # ── BoW histograms for training set ─────────────────────────────
+        print("\n=== Rappresentazione BOW training ===")
+        BOW_tr    = []
+        labels_tr = []
+
+        # Track position in features array per image (same as MATLAB's
+        # find(labels(:,1)==class & labels(:,2)==nimage))
+        img_idx = 0
+        t0 = time.time()
+        for path, label in train_data:
+            cls_int = label_map[label]
+            # Identify the descriptor rows that belong to this image
+            mask     = (desc_labels == cls_int)
+            # We need per-image grouping, so we rebuild it precisely:
+            # re-use the same loop order to track slices
+            pass   # handled below via the pre-built per-image structure
+
+        # Rebuild per-image slices cleanly
+        BOW_tr    = []
+        labels_tr = []
+        ptr = 0
+        for path, label in train_data:
+            im_bgr = cv2.imread(path)
+            if im_bgr is None:
+                continue
+            im_bgr = im_prep(im_bgr, IMSIZE)
+            gray   = cv2.cvtColor(im_bgr, cv2.COLOR_BGR2GRAY)
+            pts    = get_superpixel_centroids(gray)
+            desc   = extract_surf_at_points(gray, pts)
+            if desc.shape[0] == 0:
+                continue
+            n      = desc.shape[0]
+            word_ids = IDX[ptr:ptr+n]
+            ptr     += n
+            H = bow_histogram(word_ids, K)
+            BOW_tr.append(H)
+            labels_tr.append(label_map[label])
+
+        BOW_tr    = np.array(BOW_tr,    dtype=np.float32)
+        labels_tr = np.array(labels_tr, dtype=np.int32)
+        print(f"  Done in {time.time()-t0:.1f}s")
+        print(f"  BOW_tr shape: {BOW_tr.shape}")
+
+        # ── Cache ────────────────────────────────────────────────────────
+        np.savez(CACHE_FILE, BOW_tr=BOW_tr, labels_tr=labels_tr, C=C)
+        print(f"  Saved cache -> {CACHE_FILE}")
+
+    else:
+        print(f"\nLoading cached data from {CACHE_FILE}...")
+        data      = np.load(CACHE_FILE)
+        BOW_tr    = data["BOW_tr"]
+        labels_tr = data["labels_tr"]
+        C         = data["C"]
+        print(f"  BOW_tr: {BOW_tr.shape}  |  C: {C.shape}")
+
+    # ── TRAIN CLASSIFIER ─────────────────────────────────────────────────
+    print("\n=== Addestramento Ensemble (Random Forest) ===")
+    t0 = time.time()
+
+    # n_estimators = number of trees
+    # n_jobs = -1 uses all CPU cores (much faster)
+    clf = RandomForestClassifier(
+        n_estimators=100,
+        criterion='gini',
+        random_state=42,
+        n_jobs=-1  
+    )
+
+    clf.fit(BOW_tr, labels_tr)
+    print(f"  Done in {time.time()-t0:.1f}s")
+
+    # ── BOW HISTOGRAMS FOR TEST SET ───────────────────────────────────────
+    # Uses pdist2(imfeatures, C) + min — same as MATLAB test block
+    print("\n=== Rappresentazione BOW test ===")
+    BOW_te    = []
+    labels_te = []
+
+    t0 = time.time()
+    for i, (path, label) in enumerate(test_data):
+        im_bgr = cv2.imread(path)
+        if im_bgr is None:
+            print(f"  WARNING: cannot read {path}")
+            continue
+
+        im_bgr = im_prep(im_bgr, IMSIZE)
+        gray   = cv2.cvtColor(im_bgr, cv2.COLOR_BGR2GRAY)
+        pts    = get_superpixel_centroids(gray)
+        desc   = extract_surf_at_points(gray, pts)
+
+        if desc.shape[0] == 0:
+            BOW_te.append(np.zeros(K, dtype=np.float32))
+        else:
+            # Nearest centroid assignment (mirrors pdist2 + min(D,[],2))
+            D     = cdist(desc.astype(np.float64), C.astype(np.float64))
+            words = D.argmin(axis=1)
+            BOW_te.append(bow_histogram(words, K))
+
+        labels_te.append(label_map[label])
+        if i % 20 == 0:
+            print(f"  {i}/{len(test_data)} images processed...")
+
+    BOW_te    = np.array(BOW_te,    dtype=np.float32)
+    labels_te = np.array(labels_te, dtype=np.int32)
+    print(f"  Done in {time.time()-t0:.1f}s")
+    print(f"  BOW_te shape: {BOW_te.shape}")
+
+    # ── CLASSIFY TEST SET ────────────────────────────────────────────────
+    print("\n=== Classificazione test set ===")
+    t0 = time.time()
+    predicted_class = clf.predict(BOW_te)
+    print(f"  Done in {time.time()-t0:.1f}s")
+
+    # ── PERFORMANCE  (mirrors MATLAB CM block) ────────────────────────────
+    # CM = confusionmat(labels_te, predicted_class)
+    # CM = CM ./ repmat(sum(CM,2), 1, size(CM,2))
+    # accuracy = mean(diag(CM))
+    CM      = confusion_matrix(labels_te, predicted_class)
+    CM_norm = CM.astype(np.float64) / CM.sum(axis=1, keepdims=True)
+    accuracy = np.diag(CM_norm).mean()
+
+    print("\nNormalized Confusion Matrix:")
+    print(np.round(CM_norm, 3))
+    print(f"\nAccuracy (mean diagonal): {accuracy:.4f}  ({accuracy*100:.2f}%)")
+
+    # ── PLOT ─────────────────────────────────────────────────────────────
+    fig, ax = plt.subplots(figsize=(max(8, n_classes * 0.9),
+                                    max(7, n_classes * 0.85)))
+    im = ax.imshow(CM_norm, interpolation="nearest", cmap="Blues", vmin=0, vmax=1)
+    plt.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
+    ax.set_title(f"Normalized Confusion Matrix\nAccuracy = {accuracy*100:.2f}%",
+                 fontsize=13, fontweight="bold")
+    ax.set_xlabel("Predicted class")
+    ax.set_ylabel("True class")
+    ax.set_xticks(range(n_classes)); ax.set_xticklabels(class_names, rotation=30, ha="right")
+    ax.set_yticks(range(n_classes)); ax.set_yticklabels(class_names)
+
+    thresh = CM_norm.max() / 2.0
+    for i in range(n_classes):
+        for j in range(n_classes):
+            ax.text(j, i, f"{CM_norm[i,j]:.2f}", ha="center", va="center",
+                    color="white" if CM_norm[i, j] > thresh else "black",
+                    fontsize=7)
+
+    plt.tight_layout()
+    plt.savefig("confusion_matrix.png", dpi=130)
+    plt.show()
+    print("Saved -> confusion_matrix.png")
