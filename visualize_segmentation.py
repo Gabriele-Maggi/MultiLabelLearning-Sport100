@@ -183,7 +183,7 @@ def create_comprehensive_visualization(model, image_path, num_classes=20):
 if __name__ == "__main__":
     
     # Configuration
-    MODEL_PATH = "Models/seg_class_model_best.pth"
+    MODEL_PATH = "./Models/FINAL-2-seg_class_model_best.pth"
     NUM_SEG_CLASSES = 20  # Update based on your dataset
     OUTPUT_DIR = "./Visualization"
     

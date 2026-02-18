@@ -533,3 +533,106 @@ if __name__ == "__main__":
     print(
         "2. visualize_results('path/to/image.jpg', labels, cluster_map, bboxes, crops)"
     )
+
+
+
+
+
+
+import os
+
+import matplotlib.pyplot as plt
+import numpy as np
+from skimage import color, graph, io, segmentation
+
+
+def process_and_display_image(
+    image_path, n_segments=400, compactness=10, merge_threshold=25
+):
+    print(f"Elaborazione dell'immagine: {image_path}")
+
+    try:
+        img = io.imread(image_path)
+    except FileNotFoundError:
+        print(f"Errore: Immagine non trovata a {image_path}.")
+        return
+    except Exception as e:
+        print(f"Errore durante il caricamento dell'immagine: {e}")
+        return
+
+    img_float = img_as_float(img)
+
+    print(
+        f"Generazione superpixel SLIC con n_segments={n_segments}, compactness={compactness}..."
+    )
+    labels_slic = segmentation.slic(
+        img_float, n_segments=n_segments, compactness=compactness, channel_axis=-1
+    )
+
+    print("Costruzione del Region Adjacency Graph (RAG)...")
+    graph_slic = graph.rag_mean_color(img, labels_slic)
+
+    print(f"Esecuzione del merging con soglia={merge_threshold}...")
+    labels_merged = graph.cut_threshold(labels_slic, graph_slic, thresh=merge_threshold)
+
+    img_slic_boundaries = segmentation.mark_boundaries(
+        img, labels_slic, color=(1, 0, 0)
+    )
+
+    # Colora ogni superpixel merged con un colore distinto da una colormap
+    unique_labels = np.unique(labels_merged)
+    cmap = plt.cm.get_cmap("tab20", len(unique_labels))
+    color_mask = np.zeros((*labels_merged.shape, 4))  # RGBA
+    for i, lbl in enumerate(unique_labels):
+        color_mask[labels_merged == lbl] = cmap(i)
+
+    fig, axes = plt.subplots(1, 3, figsize=(20, 8), sharex=True, sharey=True)
+    ax = axes.ravel()
+
+    ax[0].imshow(img)
+    ax[0].set_title("Immagine Originale")
+    ax[0].axis("off")
+
+    ax[1].imshow(img_slic_boundaries)
+    ax[1].set_title(f"Superpixel SLIC (n={len(np.unique(labels_slic))})")
+    ax[1].axis("off")
+
+    # Immagine originale in trasparenza + maschera colorata per ogni superpixel merged
+    ax[2].imshow(img)
+    ax[2].imshow(color_mask, alpha=0.6)
+    ax[2].set_title(f"Superpixel Merged (n={len(unique_labels)})")
+    ax[2].axis("off")
+
+    plt.tight_layout()
+    plt.show()
+
+
+def img_as_float(img):
+    if img.dtype == np.uint8:
+        return img.astype(float) / 255.0
+    elif img.dtype == np.uint16:
+        return img.astype(float) / 65535.0
+    return img.astype(float)
+
+
+if __name__ == "__main__":
+    dataset_folder = "./exam_dataset/train/curling/"
+
+    if not os.path.exists(dataset_folder):
+        print(f"Errore: La cartella del dataset '{dataset_folder}' non esiste.")
+    else:
+        image_files = [
+            f
+            for f in os.listdir(dataset_folder)
+            if f.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".bmp"))
+        ]
+        if not image_files:
+            print(f"Nessuna immagine trovata nella cartella '{dataset_folder}'.")
+        else:
+            full_image_path = os.path.join(dataset_folder, image_files[0])
+            process_and_display_image(
+                full_image_path,
+                n_segments=400,
+                compactness=10,
+                merge_threshold=100,
+            )

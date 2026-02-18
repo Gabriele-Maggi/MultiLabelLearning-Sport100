@@ -9,13 +9,32 @@ from libs.model import *
 
 class SegmentationClassificationLoss(nn.Module):
     """Combined loss for segmentation and classification tasks"""
-    def __init__(self, num_classes_seg=19, num_classes_clf=100, imbalance_factor=1.0):
+    def __init__(self, num_classes_seg=20, num_classes_clf=100, imbalance_factor=1.0):
         super().__init__()
         self.num_classes_seg = num_classes_seg
         self.num_classes_clf = num_classes_clf
         self.imbalance_factor = imbalance_factor  # ==== only: scale for seg/clf balance
         # Learnable uncertainty weights for 2 main tasks
         self.task_log_vars = nn.Parameter(torch.zeros(2))
+
+    def compute_class_weights(self, seg_labels, num_classes, epsilon=1e-5, normalize=True):
+        """
+        Compute inverse-frequency class weights for segmentation.
+        
+        Args:
+            seg_labels: (B, H, W) tensor with class indices (0=background)
+            num_classes: total number of segmentation classes
+            epsilon: small value to avoid division by zero
+            normalize: if True, normalize weights to mean=1 for stability
+            
+        Returns:
+            class_weights: (num_classes,) tensor for F.cross_entropy(weight=...)
+        """
+        counts = torch.bincount(seg_labels.view(-1), minlength=num_classes).float()  
+        weights = 1.0 / (counts + epsilon) 
+        if normalize:
+            weights = weights / weights.mean() 
+        return weights  
 
     def forward(
         self,
@@ -34,12 +53,11 @@ class SegmentationClassificationLoss(nn.Module):
         # Compute raw losses
         # ==== only: Use CrossEntropy with softmax (not sigmoid+Dice) for multi-class segmentation
         # ==== only: Background is class 0, so NO ignore_index (unless you have explicit ignore label)
-        loss_seg = F.cross_entropy(seg_logits, seg_labels)  # ==== only: replaced dice_loss
+        class_weights = self.compute_class_weights(seg_labels=seg_labels, num_classes=self.num_classes_seg)  
         
-        loss_clf = F.cross_entropy(clf_logits, clf_labels)
+        loss_seg = F.cross_entropy(seg_logits, seg_labels, weight=class_weights)  
 
-        # ==== only: Add imbalance scaling between tasks (seg often dominates due to pixel count)
-        loss_seg = loss_seg * self.imbalance_factor  # ==== only: scale segmentation loss
+        loss_clf = F.cross_entropy(clf_logits, clf_labels)
 
         # ==== only: Corrected uncertainty weighting (Kendall et al. 2018)
         # Precision = exp(-log_var); loss weighted by precision + regularization term

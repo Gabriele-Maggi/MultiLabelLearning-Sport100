@@ -94,6 +94,13 @@ def collect_all_results(
             "attention": False,
             "is_seg_class": False
         },
+                {
+            "name": "SimCLR Downstream",
+            "path": f"{models_dir}/mobilenet_v2_simclr_added_full.pth",
+            "is_multitask": False, 
+            "attention": False,
+            "is_seg_class": False
+        },
         {
             "name": "Multi-Label Classifier Head",
             "path": f"{models_dir}/FINAL-multitask_model_four-heads-Final_best_full.pth",
@@ -119,7 +126,7 @@ def collect_all_results(
 
         {
             "name": "Seg+Class Model",
-            "path": f"{models_dir}/seg_class_model_best.pth",
+            "path": f"{models_dir}/FINAL-2-seg_class_model_best.pth",
             "is_multitask": False,
             "attention": False,
             "is_seg_class": True

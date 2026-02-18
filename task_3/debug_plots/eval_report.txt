@@ -1,0 +1,109 @@
+TEST SET EVALUATION REPORT
+========================================
+
+                       precision    recall  f1-score   support
+
+           air hockey       0.14      0.20      0.17         5
+      ampute football       0.00      0.00      0.00         5
+              archery       0.14      0.20      0.17         5
+        arm wrestling       0.00      0.00      0.00         5
+         axe throwing       0.00      0.00      0.00         5
+         balance beam       0.00      0.00      0.00         5
+        barell racing       0.00      0.00      0.00         5
+             baseball       0.00      0.00      0.00         5
+           basketball       0.00      0.00      0.00         5
+       baton twirling       0.00      0.00      0.00         5
+            bike polo       0.00      0.00      0.00         5
+            billiards       0.00      0.00      0.00         5
+                  bmx       0.00      0.00      0.00         5
+              bobsled       0.00      0.00      0.00         5
+              bowling       0.12      0.20      0.15         5
+               boxing       0.00      0.00      0.00         5
+          bull riding       0.00      0.00      0.00         5
+       bungee jumping       0.00      0.00      0.00         5
+         canoe slamon       0.09      0.20      0.12         5
+         cheerleading       0.00      0.00      0.00         5
+    chuckwagon racing       0.20      0.20      0.20         5
+              cricket       0.00      0.00      0.00         5
+              croquet       0.11      0.20      0.14         5
+              curling       0.00      0.00      0.00         5
+            disc golf       0.00      0.00      0.00         5
+              fencing       0.09      0.20      0.12         5
+         field hockey       0.00      0.00      0.00         5
+   figure skating men       0.09      0.40      0.15         5
+ figure skating pairs       0.00      0.00      0.00         5
+ figure skating women       0.00      0.00      0.00         5
+          fly fishing       0.00      0.00      0.00         5
+             football       0.00      0.00      0.00         5
+     formula 1 racing       0.00      0.00      0.00         5
+              frisbee       0.08      0.20      0.12         5
+                 gaga       0.17      0.20      0.18         5
+         giant slalom       0.00      0.00      0.00         5
+                 golf       0.25      0.20      0.22         5
+         hammer throw       0.00      0.00      0.00         5
+         hang gliding       0.00      0.00      0.00         5
+       harness racing       0.00      0.00      0.00         5
+            high jump       0.00      0.00      0.00         5
+               hockey       0.00      0.00      0.00         5
+        horse jumping       0.00      0.00      0.00         5
+         horse racing       0.00      0.00      0.00         5
+   horseshoe pitching       0.00      0.00      0.00         5
+              hurdles       0.00      0.00      0.00         5
+    hydroplane racing       0.00      0.00      0.00         5
+         ice climbing       0.00      0.00      0.00         5
+         ice yachting       0.29      0.40      0.33         5
+             jai alai       0.27      0.60      0.38         5
+              javelin       0.00      0.00      0.00         5
+             jousting       0.00      0.00      0.00         5
+                 judo       0.00      0.00      0.00         5
+             lacrosse       0.20      0.20      0.20         5
+          log rolling       0.50      0.20      0.29         5
+                 luge       0.20      0.20      0.20         5
+    motorcycle racing       0.00      0.00      0.00         5
+              mushing       0.00      0.00      0.00         5
+        nascar racing       0.50      0.20      0.29         5
+    olympic wrestling       0.00      0.00      0.00         5
+         parallel bar       0.33      0.20      0.25         5
+        pole climbing       0.00      0.00      0.00         5
+         pole dancing       0.00      0.00      0.00         5
+           pole vault       0.00      0.00      0.00         5
+                 polo       0.00      0.00      0.00         5
+         pommel horse       0.00      0.00      0.00         5
+                rings       0.10      0.20      0.13         5
+        rock climbing       0.00      0.00      0.00         5
+         roller derby       0.25      0.20      0.22         5
+   rollerblade racing       0.00      0.00      0.00         5
+               rowing       0.00      0.00      0.00         5
+                rugby       0.00      0.00      0.00         5
+      sailboat racing       0.00      0.00      0.00         5
+             shot put       0.00      0.00      0.00         5
+         shuffleboard       0.00      0.00      0.00         5
+       sidecar racing       0.00      0.00      0.00         5
+          ski jumping       0.00      0.00      0.00         5
+          sky surfing       0.00      0.00      0.00         5
+            skydiving       0.25      0.20      0.22         5
+        snow boarding       0.00      0.00      0.00         5
+    snowmobile racing       0.00      0.00      0.00         5
+        speed skating       0.00      0.00      0.00         5
+      steer wrestling       0.00      0.00      0.00         5
+       sumo wrestling       0.00      0.00      0.00         5
+              surfing       0.00      0.00      0.00         5
+             swimming       0.33      0.20      0.25         5
+         table tennis       0.00      0.00      0.00         5
+               tennis       0.00      0.00      0.00         5
+        track bicycle       0.17      0.20      0.18         5
+              trapeze       0.17      0.20      0.18         5
+           tug of war       0.40      0.40      0.40         5
+             ultimate       0.20      0.20      0.20         5
+          uneven bars       0.33      0.20      0.25         5
+           volleyball       0.00      0.00      0.00         5
+        water cycling       0.33      0.20      0.25         5
+           water polo       0.00      0.00      0.00         5
+        weightlifting       0.00      0.00      0.00         5
+wheelchair basketball       0.00      0.00      0.00         5
+    wheelchair racing       0.25      0.20      0.22         5
+      wingsuit flying       0.00      0.00      0.00         5
+
+             accuracy                           0.07       500
+            macro avg       0.07      0.07      0.06       500
+         weighted avg       0.07      0.07      0.06       500

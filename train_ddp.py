@@ -86,7 +86,7 @@ def train_model(rank, world_size, args):
     DATA_DIR = "exam_dataset"
     NUM_CLASSES = 100
     PRETRAIN = False
-    MODEL_TYPE = "moco_added"
+    MODEL_TYPE = "simclr_added"
     # ========== Early Stopping Configuration ==========
     EARLY_STOPPING_PATIENCE = 10  # Stop if no improvement for 10 epochs
     best_val_acc = 0.0
@@ -107,14 +107,14 @@ def train_model(rank, world_size, args):
     # model = Model(num_classes=NUM_CLASSES, pretrained=PRETRAIN).to(rank)
 
     
-    moco_model = load_moco_model("./Models/moco_mixdata_best_model.pth")
-    model = create_downstream_moco_model(
-        moco_model,
-    ).to(rank)
+    #moco_model = load_moco_model("./Models/moco_mixdata_best_model.pth")
+    #model = create_downstream_moco_model(
+    #    moco_model,
+    #).to(rank)
     
 
-    """
-    con_model = load_contrastive_model("./Models/mobilenet_v2_ssl_pretrain.pth")
+    
+    con_model = load_contrastive_model("./Models/mobilenet_v2_simclr_pretrain.pth")
     model = create_downstream_model(
         con_model,
         num_classes=NUM_CLASSES,
@@ -123,7 +123,7 @@ def train_model(rank, world_size, args):
         # Use projector output (256D instead of 1280D)
         use_projector_features=True,
     ).to(rank)
-    """
+    
     if rank == 0:
         summary(model, (1, 3, 224, 224))
 
