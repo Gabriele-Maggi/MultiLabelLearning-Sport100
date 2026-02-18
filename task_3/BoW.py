@@ -36,7 +36,7 @@ import multiprocessing
 # CONFIGURATION
 # ─────────────────────────────────────────────────────────────
 TRAIN_ROOT   = "../exam_dataset/valid/"
-TEST_ROOT    = "../exam_dataset/test_degradato/"
+TEST_ROOT    = "../exam_dataset/test/"
 IMSIZE       = 224
 K            = 200           # vocabulary size
 N_SEGMENTS   = 200           # SLIC superpixels per image
@@ -59,7 +59,7 @@ USE_MULTIPROCESSING = True
 N_JOBS = -1  # -1 = all CPU cores
 
 # Random Forest config
-RF_N_ESTIMATORS = 100
+RF_N_ESTIMATORS = 200
 RF_MAX_DEPTH    = None       # None = unlimited
 RF_MIN_SAMPLES  = 2
 
@@ -322,11 +322,7 @@ def bow_histogram(word_indices: np.ndarray, k: int) -> np.ndarray:
 
 
 # ─────────────────────────────────────────────────────────────
-# ★ OPTIMIZED: Build BoW for TRAINING from already-computed IDX
-#
-#   Instead of re-reading every training image from disk, we reuse
-#   the global KMeans assignments (IDX) and per-image descriptor
-#   counts (desc_counts) to slice word indices per image directly.
+# Build BoW for TRAINING from already-computed IDX
 # ─────────────────────────────────────────────────────────────
 def build_bow_from_idx(IDX: np.ndarray,
                        desc_counts: list,
@@ -406,7 +402,6 @@ def _bow_for_one_image(path: str, label: str, label_map: dict,
     words = D.argmin(axis=1)
     return bow_histogram(words, K), label_map[label]
 
-
 def build_bow_representation_parallel(data_paths, label_map, C, K):
     """
     Parallel version of build_bow_representation.
@@ -467,10 +462,14 @@ def build_bow_representation_old(data_paths, label_map, C, K):
 # ─────────────────────────────────────────────────────────────
 # MODULE: CLASSIFIER CREATION (Random Forest)
 # ─────────────────────────────────────────────────────────────
+
+
+
 def create_classifier(n_estimators=RF_N_ESTIMATORS,
                       max_depth=RF_MAX_DEPTH,
                       min_samples_split=RF_MIN_SAMPLES,
                       random_state=42):
+
     return RandomForestClassifier(
         n_estimators=n_estimators,
         max_depth=max_depth,
