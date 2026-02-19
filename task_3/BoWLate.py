@@ -61,7 +61,7 @@ def _dbg_superpixels(rgb_f, labels, tag="superpixels"):
 # ─────────────────────────────────────────────────────────────
 CFG = dict(
     train_root      = "../exam_dataset/valid/",
-    test_root       = "../exam_dataset/test/",
+    test_root       = "../exam_dataset/test_degradato/",
     imsize          = 224,
     n_segments      = 300,
     compactness     = 30,

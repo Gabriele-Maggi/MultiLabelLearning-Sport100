@@ -628,7 +628,9 @@ def main():
     world_size = torch.cuda.device_count()
     print(f"Spawning training on {world_size} GPUs")
     # args.attention
-    ATT = True
+
+    
+    ATT = False
     mp.spawn(train_multitask_model, args=(world_size, ATT,), nprocs=world_size, join=True)
 
 
