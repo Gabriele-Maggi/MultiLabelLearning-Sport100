@@ -168,8 +168,8 @@ def train_multitask_model(rank, world_size, attention_param=True):
     # NEW: Early Stopping Configuration
     EARLY_STOPPING_PATIENCE = 20  # Stop if no improvement for this many epochs
     EARLY_STOPPING_MIN_DELTA = 0.001  # Minimum change to qualify as improvement
-    BEST_MODEL_PATH = f"./Models/FINAL-SCLR-multitask_model_{TYPE}_best.pth"
-    BEST_MODEL_PATH_F = f"./Models/FINAL-SCLR-multitask_model_{TYPE}_best_full.pth"
+    BEST_MODEL_PATH = f"./Models/FINAL-RES-SCLR-multitask_model_{TYPE}_best.pth"
+    BEST_MODEL_PATH_F = f"./Models/FINAL-RES-SCLR-multitask_model_{TYPE}_best_full.pth"
     BEST_LOSS_FN_PATH = f"./Models/loss_fn_{TYPE}_best.pth"
     
 
@@ -196,7 +196,7 @@ def train_multitask_model(rank, world_size, attention_param=True):
         num_obj_classes=NUM_OBJ_CLASSES,
         num_type_classes=NUM_TYPE_CLASSES,
         num_fused_classes=NUM_FUSED_CLASSES,
-        shared_hidden_dim=512,
+        shared_hidden_dim=256,
         dropout=0.3,
         use_attention_fusion=ATTENTION,
     )
@@ -205,7 +205,7 @@ def train_multitask_model(rank, world_size, attention_param=True):
     # model.load_state_dict(state_dict)
     # print("Model loaded successfully!")
 
-    model = PreprocessingWrapper(model, load_pret="Models/FINAL-SCLR-multitask_model_attention_6_prep_best.pth")
+    # model = PreprocessingWrapper(model, load_pret="Models/FINAL-SCLR-multitask_model_attention_6_prep_best.pth")
     
     model = model.to(rank)
 

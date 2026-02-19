@@ -1,3 +1,8 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
+# Used to insert the processing module as first step for the MLL
 import torch
 import torch.nn as nn
 import torchvision.transforms.v2 as T

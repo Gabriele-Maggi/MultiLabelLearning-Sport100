@@ -1,3 +1,7 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 from libs.contrastive_model import *
 from libs.dataset import *
 from libs.ddp_utils import *

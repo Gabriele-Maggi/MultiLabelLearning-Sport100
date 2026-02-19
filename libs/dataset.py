@@ -1,3 +1,7 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 import json
 import os
 import random
@@ -11,7 +15,6 @@ from torch.optim.lr_scheduler import ReduceLROnPlateau
 from torch.utils.data import DataLoader, Dataset, DistributedSampler, Subset
 from torchvision import datasets, transforms
 from torchvision.transforms import v2
-
 
 
 class DownstreamDataset(Dataset):
@@ -32,15 +35,15 @@ class MultiTaskDataset(Dataset):
     Dataset class for Sports-100 with multitask labels
     Wraps a base dataset (e.g., ImageFolder) and adds multitask labels
     """
-
     def __init__(self, base_dataset, transform=None):
         """
         Args:
             base_dataset: A dataset with images and class indices (e.g., ImageFolder)
-            mapping_file: Path to JSON file with sport -> [env, obj, type] mapping
+            mapping_file: Path to JSON file with sport -> [env, obj, type] mapping 
+            (env, obj, type: names are deprecated to new mappings, but the structure is the same)
             transform: Image transformations to apply
         """
-        mapping_file = "./Artifacts/mapping.json"
+        mapping_file = "./Artifacts/mapping.json" # <--- !! The mapping for the other heads
         self.base_dataset = base_dataset
         self.transform = transform
 
@@ -79,7 +82,7 @@ class MultiTaskDataset(Dataset):
         )
 
 
-# Cont dataset
+# Contrastive dataset (return a pair of augmented views)
 class ContrastiveDataset(Dataset):
     def __init__(self, base_dataset, transform):
         self.base_dataset = base_dataset
@@ -92,13 +95,12 @@ class ContrastiveDataset(Dataset):
         img, _ = self.base_dataset[idx]
         # Positive pair creation:
         return self.transform(img), self.transform(img)
-        # Struttura: "nome_cartella": [Env, Obj, Type]
+        
 
-
+# Used for segmentation MLL
 class SegmentationDataset(Dataset):
     """
     Handles a dataset structure where images and masks have parallel directory structures.
-    
     Expected Structure:
         data/train/
             class_0/
@@ -107,10 +109,9 @@ class SegmentationDataset(Dataset):
         
         segmentation_maps/train/
             class_0/
-                image01.png  <-- Same filename as original
+                image01.png  
                 image02.png
     """
-    
     def __init__(self, base_dataset, transform=None, validation=False):
         """
         Args:
@@ -149,37 +150,30 @@ class SegmentationDataset(Dataset):
         seg_path = os.path.join(self.seg_maps_root, seg_rel_path)
         
         
-        # print("aaaaaaaaa", seg_path)
+        # print("aaaaaaaaa", seg_path) # Debug :)
+
         if os.path.exists(seg_path):
-            # Open as 'P' (Palette) or 'L' (Grayscale) to keep raw integer indices
             # print(Image.open(seg_path).size)
-            mask_pil = Image.open(seg_path) # .convert('L')
+            mask_pil = Image.open(seg_path) 
         else:
             padded_basename = basename.zfill(2)
             seg_rel_path = os.path.join(dirname, padded_basename + ".png")
             seg_path = os.path.join(self.seg_maps_root, seg_rel_path)
             # print("aaaaaaaaa", seg_path)
             if os.path.exists(seg_path):
-                # Open as 'P' (Palette) or 'L' (Grayscale) to keep raw integer indices
                 # print(Image.open(seg_path).size)
-                mask_pil = Image.open(seg_path) # .convert('L')
+                mask_pil = Image.open(seg_path) 
             else:
                 print("NO IMAGE FOUND", seg_path)
                 # Fallback to a zero mask if file is missing
                 mask_pil = Image.new('L', img.size)
     
-        # 3. Synchronized Resizing
-        # If your transform resizes the image, you MUST resize the mask too.
-        # IMPORTANT: Use NEAREST neighbor interpolation for masks to keep integer IDs.
         if self.transform:
-            # We manually resize mask to 224x224 to match your fallback/transform
+            # Resize mask to 224x224 to ensure standard size transform
             mask_pil = mask_pil.resize((224, 224), resample=Image.NEAREST)
             img = self.transform(img)
 
-        # 4. Convert mask to LongTensor
-        # Ensure we don't divide by 255! We want the raw 0, 1, 2... values.
+        # 4. Convert mask to LongTensor (don't divide by 255)
         seg_mask = torch.from_numpy(np.array(mask_pil, dtype=np.int64))
-        
-       
         
         return img, seg_mask, torch.tensor(class_idx, dtype=torch.long)

@@ -20,7 +20,7 @@ def visualize_model():
     print("=" * 60)
     
     # Model configuration
-    NUM_SEG_CLASSES = 19
+    NUM_SEG_CLASSES = 20
     NUM_CLF_CLASSES = 100
     INPUT_SIZE = (1, 3, 224, 224)
     

@@ -1,3 +1,8 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -7,9 +12,8 @@ from torchvision.models import MobileNet_V2_Weights, mobilenet_v2
 
 class MoCoModel(nn.Module):
     """
-    MoCo with optional standalone per-GPU queues (no cross-GPU synchronization).
+    MoCo model class.
     """
-
     def __init__(
         self,
         pretrained=False,
@@ -18,14 +22,14 @@ class MoCoModel(nn.Module):
         queue_size=65536,
         momentum=0.999,
         temperature=0.2,
-        distributed_gather=False,  # NEW: False = standalone queues per GPU
+        distributed_gather=False,  
     ):
         super().__init__()
         self.queue_size = queue_size
         self.momentum = momentum
         self.temperature = temperature
         self.out_dim = out_dim
-        self.distributed_gather = distributed_gather  # Control queue sharing behavior
+        self.distributed_gather = distributed_gather  # Deprecated
 
         # Build encoders
         self.encoder_q = self._build_encoder(pretrained, num_proj_hidden, out_dim)
@@ -36,7 +40,7 @@ class MoCoModel(nn.Module):
             param_k.data.copy_(param_q.data)
             param_k.requires_grad = False
 
-        # Register queue buffers (NOT synchronized by DDP)
+        # Register queue buffers (NOT synchronized by DDP leaved to the training with batch shuffle)
         self.register_buffer("queue", torch.randn(out_dim, queue_size))
         self.queue = F.normalize(self.queue, dim=0)  # Initialize with unit vectors
         self.register_buffer("queue_ptr", torch.zeros(1, dtype=torch.long))
@@ -57,18 +61,20 @@ class MoCoModel(nn.Module):
         )
         return nn.Sequential(backbone, projector)
 
-    @torch.no_grad()
+    @torch.no_grad() # Torch broke if it can't flow the gradient 
     def _momentum_update_key_encoder(self):
         for param_q, param_k in zip(self.encoder_q.parameters(), self.encoder_k.parameters()):
             param_k.data = param_k.data * self.momentum + param_q.data * (1.0 - self.momentum)
 
-    @torch.no_grad()
+    @torch.no_grad() # Torch broke if it can't flow the gradient 
     def _dequeue_and_enqueue(self, keys):
         """
-        Update queue with local keys only (no cross-GPU gather when distributed_gather=False).
+        Update queue with local keys only 
+        (no cross-GPU gather when distributed_gather=False).
         """
         # Optionally gather keys from all GPUs (standard MoCo behavior)
         if self.distributed_gather and dist.is_available() and dist.is_initialized():
+            # print("Debuugg:", keys)
             keys = self._all_gather(keys)  # Shape: (global_batch_size, out_dim)
 
         batch_size = keys.shape[0]
@@ -79,7 +85,6 @@ class MoCoModel(nn.Module):
             self.queue[:, ptr:ptr + batch_size] = keys.T
             ptr = (ptr + batch_size) % self.queue_size
         else:
-            # Wrap around
             remaining = self.queue_size - ptr
             self.queue[:, ptr:] = keys[:remaining].T
             self.queue[:, :batch_size - remaining] = keys[remaining:].T
@@ -91,7 +96,7 @@ class MoCoModel(nn.Module):
 
         self.queue_ptr[0] = ptr
 
-    @torch.no_grad()
+    @torch.no_grad() # Torch broke if it can't flow the gradient 
     def _all_gather(self, tensor):
         """Gather tensors from all GPUs (only used when distributed_gather=True)."""
         world_size = dist.get_world_size()
@@ -113,7 +118,10 @@ class MoCoModel(nn.Module):
             k = F.normalize(k, dim=1)
 
         # Positive logits
-        l_pos = torch.einsum('nc,nc->n', q, k).unsqueeze(-1)
+        l_pos = torch.einsum('nc,nc->n', q, k).unsqueeze(-1) 
+        # row-wise dot product, nc,nc->n tell pythorc
+        # two dimensions: a batch or sequence dimension (n) and a channel or feature dimension (c)
+        # q, k (nc, nc)
 
         # Negative logits from local queue
         if self.queue_is_full:
@@ -133,17 +141,16 @@ class MoCoModel(nn.Module):
         self._dequeue_and_enqueue(k)
 
         return logits, labels
-
-    def get_backbone(self):
+        
+    # == Same functions as simclr ==
+    def get_backbone(self): # <- as simclr
         return self.encoder_q[0], 1280 
 
     def get_features(self, x):
         """
         Get backbone features without projection (useful for downstream tasks).
-
         Args:
             x: Input tensor (Batch, 3, 224, 224)
-
         Returns:
             h: Feature embeddings from backbone (Batch, 1280)
         """
@@ -156,13 +163,11 @@ class MoCoModel(nn.Module):
 
     def get_projector_features(self, x):
         """
-        Get projector features (WITHOUT normalization) for downstream tasks.
-
+        Get projector features  for downstream tasks.
         Args:
             x: Input tensor (Batch, 3, 224, 224)
-
         Returns:
-            z: Projected embeddings (Batch, out_dim) - NOT normalized
+            z: Projected embeddings (Batch, out_dim)
         """
         z = self.encoder_q(x)
         return z
@@ -185,7 +190,7 @@ class MoCoModel(nn.Module):
 
     def get_contrastive_transforms(self):
         """
-        Returns strong augmentation transforms for contrastive learning.
+        Returns augmentation transforms for contrastive learning.
         These should be applied twice to get positive pairs.
         """
         contrastive_transform = transforms.Compose(
@@ -212,7 +217,6 @@ class LinearClassifier(nn.Module):
     """
     Linear classifier to be trained on top of frozen contrastive features.
     """
-
     def __init__(self, feature_dim=256, num_classes=100):
         super(LinearClassifier, self).__init__()
         self.fc = nn.Linear(feature_dim, num_classes)
@@ -244,13 +248,10 @@ def create_moco_model(
 ):
     """
     Create a MoCo model.
-
     Args:
-        pretrained: Whether to use ImageNet pretrained weights
         projection_dim: Dimension of projection head output
         queue_size: Size of the negative sample queue
         momentum: Momentum coefficient for key encoder update
-
     Returns:
         MoCoModel
     """
@@ -272,14 +273,12 @@ def create_downstream_moco_model(
 ):
     """
     Create a model for downstream classification from pretrained MoCo model.
-
     Args:
         moco_model: Trained MoCoModel
         num_classes: Number of classes for downstream task
         freeze_backbone: Whether to freeze the backbone
         freeze_projector: Whether to freeze the projector
         use_projector_features: If True, use projector output; if False, use backbone features
-
     Returns:
         DownstreamModel with backbone + classifier
     """
@@ -307,16 +306,15 @@ def create_downstream_moco_model(
 def load_moco_model(checkpoint_path, device="cpu", pretrained_backbone=False):
     """
     Loads a saved MoCoModel from a checkpoint.
-
     Args:
         checkpoint_path (str): Path to the .pth or .pt file.
         device (str): 'cuda' or 'cpu'.
         pretrained_backbone (bool): Whether the architecture should initialize
                                     with ImageNet weights before loading checkpoint.
-
     Returns:
         model (MoCoModel): The model with loaded weights in eval mode.
     """
+    # print("load")
     model = MoCoModel(pretrained=pretrained_backbone)
     state_dict = torch.load(checkpoint_path, map_location=torch.device(device))
     model.load_state_dict(state_dict)

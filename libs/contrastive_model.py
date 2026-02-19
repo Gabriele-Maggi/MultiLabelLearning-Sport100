@@ -1,3 +1,7 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 import torch
 import torch.nn as nn
 from torchvision import transforms
@@ -12,10 +16,9 @@ class ContrastiveModel(nn.Module):
 
     def __init__(self, pretrained=False, num_proj_hidden=512, out_dim=256):
         """
-        Args:
-            pretrained (bool): Whether to load ImageNet pretrained weights
-            num_proj_hidden (int): Hidden dimension size in projection head
-            out_dim (int): Output dimension of the projection head (embedding size)
+        pretrained (bool): Whether to load ImageNet pretrained weights
+        num_proj_hidden (int): Hidden dimension size in projection head
+        out_dim (int): Output dimension of the projection head (embedding size)
         """
         super(ContrastiveModel, self).__init__()
 
@@ -30,7 +33,6 @@ class ContrastiveModel(nn.Module):
         backbone_out_features = 1280
 
         # Projection head for contrastive learning
-        # Following SimCLR-style: Linear -> BN -> ReLU -> Linear
         self.projector = nn.Sequential(
             nn.AdaptiveAvgPool2d(1),  # Global average pooling
             nn.Flatten(),
@@ -43,10 +45,8 @@ class ContrastiveModel(nn.Module):
     def forward(self, x):
         """
         Forward pass through backbone and projection head.
-
         Args:
             x: Input tensor (Batch, 3, 224, 224)
-
         Returns:
             z: Projected embeddings (Batch, out_dim) - normalized for contrastive loss
         """
@@ -54,17 +54,15 @@ class ContrastiveModel(nn.Module):
         h = self.backbone(x)
         # Project to embedding space
         z = self.projector(h)
-        # L2 normalize embeddings (important for contrastive learning)
+        # L2 normalize embeddings
         z = nn.functional.normalize(z, dim=1)
         return z
 
     def get_features(self, x):
         """
-        Get backbone features without projection (useful for downstream tasks).
-
+        Get backbone features without projection.
         Args:
             x: Input tensor (Batch, 3, 224, 224)
-
         Returns:
             h: Feature embeddings from backbone (Batch, 1280)
         """
@@ -73,23 +71,21 @@ class ContrastiveModel(nn.Module):
         h = torch.flatten(h, 1)
         return h
 
-    def get_backbone(self):
-        return self.backbone, 1280
+    def get_backbone(self): # Used for compatibility with MoCo
+        return self.backbone, 1280 # Fixed as Mobilenet v2 
 
     def get_projector_features(self, x):
         """
-        Get projector features (WITHOUT normalization) for downstream tasks.
+        Get projector features for downstream tasks.
         This uses the learned representations from contrastive training.
-
+        Following SimCLR v2 that keep projector in downstream.
         Args:
             x: Input tensor (Batch, 3, 224, 224)
-
         Returns:
-            z: Projected embeddings (Batch, out_dim) - NOT normalized
+            z: Projected embeddings (Batch, out_dim) 
         """
         h = self.backbone(x)
         z = self.projector(h)
-        # Don't normalize for downstream tasks
         return z
 
     def freeze_backbone(self, freeze=True):
@@ -108,8 +104,7 @@ class ContrastiveModel(nn.Module):
 
     def get_contrastive_transforms(self):
         """
-        Returns strong augmentation transforms for contrastive learning.
-        These should be applied twice to get positive pairs.
+        Returns augmentation transforms for contrastive learning.
         """
         contrastive_transform = transforms.Compose(
             [
@@ -130,13 +125,12 @@ class ContrastiveModel(nn.Module):
         )
         return contrastive_transform
 
+# ============== Other helpers for Downstream tasks ============== 
 
 class LinearClassifier(nn.Module):
     """
     Linear classifier to be trained on top of frozen contrastive features.
     """
-
-    # Changed default to 256 (projector output)
     def __init__(self, feature_dim=256, num_classes=100):
         super(LinearClassifier, self).__init__()
         self.fc = nn.Linear(feature_dim, num_classes)
@@ -145,15 +139,12 @@ class LinearClassifier(nn.Module):
         return self.fc(x)
 
 
-# Example usage functions
 def create_contrastive_model(pretrained=False, projection_dim=128):
     """
     Create a contrastive learning model.
-
     Args:
         pretrained: Whether to use ImageNet pretrained weights
         projection_dim: Dimension of projection head output
-
     Returns:
         ContrastiveMobileNetV2 model
     """
@@ -169,13 +160,11 @@ class DownstreamModel(nn.Module):
         self.use_projector = use_projector
 
     def forward(self, x):
-        # Get features from either projector or backbone
+        # Get features from either projector or backbone (SimCLRv1 or v2)
         if self.use_projector:
             features = self.backbone_model.get_projector_features(x)
         else:
             features = self.backbone_model.get_features(x)
-
-        # Classify
         return self.classifier(features)
 
 def create_downstream_model(
@@ -187,14 +176,12 @@ def create_downstream_model(
 ):
     """
     Create a model for downstream classification from pretrained contrastive model.
-
     Args:
         contrastive_model: Trained ContrastiveMobileNetV2
         num_classes: Number of classes for downstream task
         freeze_backbone: Whether to freeze the backbone
         freeze_projector: Whether to freeze the projector
         use_projector_features: If True, use projector output; if False, use backbone features
-
     Returns:
         Sequential model with backbone + projector + linear classifier
     """
@@ -206,14 +193,15 @@ def create_downstream_model(
     if freeze_projector:
         contrastive_model.freeze_projector(True)
 
-    # Determine feature dimension based on what features we're using
-    if use_projector_features:
+    # Determine feature dimension 
+    if use_projector_features: # SimCLRv2
         # Use the output dimension of the projector
         feature_dim = contrastive_model.projector[-1].out_features
     else:
-        feature_dim = 1280  # Backbone features
+        # Backbone features
+        feature_dim = 1280  
 
-    # Create classifier
+    # Create classifier with linear probe
     classifier = LinearClassifier(feature_dim=feature_dim, num_classes=num_classes)
 
     return DownstreamModel(contrastive_model, classifier, use_projector_features)
@@ -222,19 +210,13 @@ def create_downstream_model(
 def load_contrastive_model(checkpoint_path, device="cpu", pretrained_backbone=False):
     """
     Loads a saved ContrastiveModel from a checkpoint.
-
     Args:
         checkpoint_path (str): Path to the .pth or .pt file.
         device (str): 'cuda' or 'cpu'.
-        pretrained_backbone (bool): Whether the architecture should initialize
-                                    with ImageNet weights before loading checkpoint.
-
     Returns:
         model (ContrastiveModel): The model with loaded weights in eval mode.
     """
-
     model = ContrastiveModel(pretrained=pretrained_backbone)
     state_dict = torch.load(checkpoint_path, map_location=torch.device(device))
     model.load_state_dict(state_dict)
-
     return model

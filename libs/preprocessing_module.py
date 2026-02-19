@@ -1,3 +1,7 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 from libs.contrastive_model import *
 from libs.moco_model import *
 from libs.model import *
@@ -22,59 +26,19 @@ class AdaptivePreprocessor(nn.Module):
     Adaptive preprocessing pipeline for in-the-wild sports photos.
     Output: ImageNet-normalized tensor ready for MobileNet/EfficientNet backbones.
     """
-    
     def __init__(self, threshold_noise=0.002, threshold_solar=8.0, 
-                 threshold_poster=15, bloom_strength=0.3):
+                 threshold_poster=15, bloom_strength=0.3): # thresholds deprecated
         super().__init__()
-        # Thresholds for adaptive logic (optional gating)
-        self.tn = threshold_noise
-        self.ts = threshold_solar
-        self.tp = threshold_poster
+        
         self.bloom_strength = bloom_strength
         self._lap_kernel = None
-    
-    def _get_lap_kernel(self, device):
-        """Lazy initialization of Laplacian kernel on correct device"""
-        if self._lap_kernel is None or self._lap_kernel.device != device:
-            self._lap_kernel = torch.tensor(
-                [[[[0, 1, 0], [1, -4, 1], [0, 1, 0]]]], 
-                dtype=torch.float32, 
-                device=device
-            )
-        return self._lap_kernel
-    
-    def get_metrics(self, x):
-        """Compute image quality metrics on downscaled version"""
-        SIZE = 96
-        x_small = F.interpolate(x, size=(SIZE, SIZE), mode='bilinear', align_corners=False)
-        
-        # 1. Noise Metric (Laplacian Std)
-        lap_kernel = self._get_lap_kernel(x.device)
-        lap_feat = F.conv2d(x_small.mean(dim=1, keepdim=True), lap_kernel, padding=1)
-        noise_score = lap_feat.std()
-
-        # 2. Solarization Metric (extremes vs middle histogram)
-        extremes = ((x_small < 0.1) | (x_small > 0.9)).float().mean()
-        middle = ((x_small > 0.4) & (x_small < 0.6)).float().mean()
-        solar_score = extremes / (middle + 1e-6) if middle > 0.01 else torch.tensor(0.0, device=x.device)
-
-        # 3. Posterization Metric (unique histogram bins)
-        hist = torch.histc(x_small.flatten(), bins=32, min=0, max=1)
-        poster_score = (hist > 0).float().sum()
-
-        # 4. Channel means for white balance
-        c_means = x_small.mean(dim=(2, 3))
-        
-        return noise_score, solar_score, poster_score, c_means
 
     def remove_bloom(self, x, strength=0.3):
         """
-        Remove bloom/glow using unsharp mask principle.
-        ✅ FIXED: sharpen to remove soft glow, not add it.
+        Remove bloom/glow using unsharp mask 
         """
         glow = F_t.gaussian_blur(x, kernel_size=(15, 15), sigma=(5.0, 5.0))
-        # Unsharp mask: enhance high frequencies = remove low-freq glow
-        x = x + strength * (x - glow)  # ← KEY FIX: (x - glow), not (glow - x)
+        x = x + strength * (x - glow)  # sharpening 
         return torch.clamp(x, 0, 1)
 
     def luminance_based_gamma_correction(
@@ -84,7 +48,10 @@ class AdaptivePreprocessor(nn.Module):
         gaussian_sigma: float = 5.0,
         device: str = None
     ) -> torch.Tensor:
+
         """Adaptive gamma correction based on local luminance"""
+        # As implemented in class with gaussian for fast computation
+
         if device is None:
             device = image.device
         
@@ -132,12 +99,10 @@ class AdaptivePreprocessor(nn.Module):
     
     def white_balance_grayworld(self, x, clamp=0.1):
         """
-        Gray-world white balance with clamping for stability.
-        x: [B, 3, H, W] in [0,1]
+        Gray-world white balance 
         """
         c_means = x.mean(dim=(2,3))  # [B, 3]
         gray = c_means.mean(dim=1, keepdim=True)  # [B, 1]
-        # Clamp scale to avoid amplifying noise in dark channels
         scale = (gray / (c_means + 1e-6)).clamp(1-clamp, 1+clamp)
         return x * scale.view(-1, 3, 1, 1)
 
@@ -147,10 +112,9 @@ class AdaptivePreprocessor(nn.Module):
         std = torch.tensor([0.229, 0.224, 0.225], device=x.device).view(1,3,1,1)
         return (x - mean) / std
     
-    def denormalize_imagenet(self, x):
+    def denormalize_imagenet(self, x): # <- for debug
         """
         Convert ImageNet-normalized tensor back to [0,1] for visualization.
-        ✅ ESSENTIAL for matplotlib.imshow()
         """
         mean = torch.tensor([0.485, 0.456, 0.406], device=x.device).view(1,3,1,1)
         std = torch.tensor([0.229, 0.224, 0.225], device=x.device).view(1,3,1,1)
@@ -167,9 +131,6 @@ class AdaptivePreprocessor(nn.Module):
             x = x.unsqueeze(0)
         
         x = torch.clamp(x, 0, 1)
-        
-        # Get metrics (for optional adaptive gating)
-        n_score, s_score, p_score, c_means = self.get_metrics(x)
 
         # 1. Remove bloom/glow (always applied - safe with clamping)
         x = self.remove_bloom(x, strength=self.bloom_strength)
@@ -185,6 +146,9 @@ class AdaptivePreprocessor(nn.Module):
         
         return x
 
+# =============================================================================
+# DEBUGSSSS
+# =============================================================================
 
 def visualize_preprocessing(dataset_path, num_samples=5):
     """Visualize preprocessing: original vs cleaned (denormalized for display)"""
@@ -213,23 +177,18 @@ def visualize_preprocessing(dataset_path, num_samples=5):
     print("Processing samples...")
     for p in samples:
         # Load and preprocess
-        img = read_image(p).to(device)  # [C,H,W], uint8 [0,255]
-        img = load_transform(img).unsqueeze(0)  # [1,3,224,224], [0,1]
+        img = read_image(p).to(device)  
+        img = load_transform(img).unsqueeze(0)  
 
         with torch.no_grad():
             # Debug metrics
-            n, s, p_score, c = preprocessor.get_metrics(img)
-            
             # Full preprocessing -> ImageNet normalized
             img_clean = preprocessor(img)
-            
-            # ✅ DENORMALIZE for visualization
+            # print("deb", img_clean)  
             img_clean_viz = preprocessor.denormalize_imagenet(img_clean)
-            
-            print(f"File: {os.path.basename(p)} | Noise: {n:.4f} | Solar: {s:.2f} | Poster: {p_score}")
-
+   
         originals.append(img.squeeze(0).cpu())
-        processed_list.append(img_clean_viz.squeeze(0).cpu())  # ← Use denormalized
+        processed_list.append(img_clean_viz.squeeze(0).cpu())  
 
     # Plot
     fig, axes = plt.subplots(2, len(samples), figsize=(len(samples) * 3, 6))
@@ -254,48 +213,13 @@ def visualize_preprocessing(dataset_path, num_samples=5):
     # plt.show()
 
 
-# =============================================================================
-# OPTIONAL: Adaptive gating version (use metrics to skip unnecessary steps)
-# =============================================================================
-class AdaptivePreprocessorGated(AdaptivePreprocessor):
-    """Same as AdaptivePreprocessor but skips steps on already-clean images"""
-    
-    def forward(self, x):
-        if x.dim() == 3:
-            x = x.unsqueeze(0)
-        
-        x = torch.clamp(x, 0, 1)
-        n_score, s_score, p_score, c_means = self.get_metrics(x)
-
-        # Only sharpen if likely bloom (low Laplacian std = soft image)
-        if n_score < self.tn:
-            x = self.remove_bloom(x, strength=self.bloom_strength)
-        
-        # Only gamma if solarized or very dark
-        if s_score > self.ts or c_means.mean() < 0.3:
-            x = self.luminance_based_gamma_correction(x)
-        
-        # Always apply stable white balance
-        x = self.white_balance_grayworld(x)
-        
-        # Always normalize for model
-        x = self.normalize_stand(x)
-        
-        return x
-
-
-# =============================================================================
-# ENTRY POINT
-# =============================================================================
 if __name__ == "__main__":
-    # Replace with your actual dataset path
     DATASET_TRAIN = "exam_dataset/test_degradato" 
     
     # Run visualization
     visualize_preprocessing(DATASET_TRAIN, num_samples=4)
     
-    # Quick sanity check
-    print("\n🔍 Sanity check:")
+    print("\n Sanity check:")
     preproc = AdaptivePreprocessor().eval()
     dummy = torch.rand(1, 3, 224, 224)  # [0,1]
     
@@ -304,4 +228,4 @@ if __name__ == "__main__":
         print(f"   Model input range: [{out.min():.3f}, {out.max():.3f}]  (expect ~[-2.5, 2.5])")
         
         viz = preproc.denormalize_imagenet(out)
-        print(f"   Viz range: [{viz.min():.3f}, {viz.max():.3f}]  (must be [0, 1]) ✅")
+        print(f"   Viz range: [{viz.min():.3f}, {viz.max():.3f}]  (must be [0, 1])")

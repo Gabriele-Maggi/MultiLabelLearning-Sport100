@@ -1,3 +1,7 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 import os
 import cv2
 import numpy as np
@@ -11,15 +15,15 @@ CONFIDENCE_THRESHOLD = 0.25
 # --- CLASS MAPPING ---
 YOLO_TO_MASK = {
     # --- Person ---
-    0: 1,    # Person (The core of every sport)
+    0: 1,    # Person 
 
     # --- Sports Equipment ---
     32: 2,   # Sports Ball (Basketball, Football, Tennis, etc.)
     38: 3,   # Tennis Racket (Tennis, Table Tennis, Badminton)
-    34: 4,   # Baseball Bat (Baseball, Cricket sometimes detects as this)
+    34: 4,   # Baseball Bat (Baseball, Cricket)
     35: 5,   # Baseball Glove
     29: 6,   # Frisbee (Ultimate, Disc Golf)
-    33: 7,   # Kite (Hang Gliding - sometimes detects wing as kite)
+    33: 7,   # Kite (Hang Gliding)
     
     # --- Riding / Sliding / Gliding ---
     1: 8,    # Bicycle (BMX, Cycling)
@@ -40,8 +44,9 @@ YOLO_TO_MASK = {
 
 # --- LOAD MODEL ---
 print("Loading YOLOv8 Segmentation model (COCO pretrained)...")
+
 # Using segmentation model instead of detection-only
-yolo_model = YOLO("yolov8l-seg.pt")  # Note the '-seg' suffix!
+yolo_model = YOLO("yolov8l-seg.pt")  
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
@@ -82,12 +87,13 @@ def process_image(img_path, save_path):
         cv2.imwrite(save_path, final_semantic_mask)
         return
     
-    # --- PAINT MASKS BY PRIORITY ---
+    # --- PAINT MASKS ---
+    # More masks, paint before the object and after the others to not overlap
     def get_priority(mask_id):
-        if mask_id == 2: return 100   # Ball (smallest, painted last)
+        if mask_id == 2: return 100         # Ball (smallest, painted last)
         if mask_id in [3,4,5,6]: return 90  # Handheld equipment
-        if mask_id == 1: return 50    # Person
-        return 10                     # Vehicles/Large items
+        if mask_id == 1: return 50          # Person
+        return 10                           # Vehicles/Large items
     
     # Sort by priority (low to high)
     combined = sorted(zip(valid_class_ids, valid_masks), 
