@@ -129,12 +129,13 @@ def load_dataset(root):
 # ─────────────────────────────────────────────────────────────
 # WHITE BALANCE  –  white-patch (flat-area max scaling)
 # ─────────────────────────────────────────────────────────────
-def white_patch(image, dilation_radius=3, threshold=0.1, use_flat_areas=True):
+def gray_edge(image, dilation_radius=3, threshold=0.1, use_flat_areas=True):
     """Input: uint8 or float RGB.  Output: float [0,1] RGB + mask."""
     img_float = img_as_float(image)
     gray_u8   = cv2.cvtColor(
         (np.clip(img_float, 0, 1) * 255).astype(np.uint8), cv2.COLOR_RGB2GRAY
     )
+    
     gray          = gray_u8.astype(np.float64) / 255.0
     gradient      = filters.sobel(gray)
     expanded      = morphology.dilation(gradient, morphology.disk(dilation_radius))
@@ -142,15 +143,18 @@ def white_patch(image, dilation_radius=3, threshold=0.1, use_flat_areas=True):
     mask          = norm_gradient < threshold if use_flat_areas else norm_gradient >= threshold
     balanced      = np.zeros_like(img_float)
 
-    if np.sum(mask) == 0:
+    masked_pixels = img_float[mask]
+    
+    if masked_pixels.size == 0:
         return img_float, mask
 
-    for c in range(3):
-        ch     = img_float[:, :, c]
-        ch_max = ch[mask].max() if ch[mask].size > 0 else 1.0
-        ch_max = ch_max if ch_max > 0 else 1.0
-        balanced[:, :, c] = np.clip(ch / ch_max, 0, 1)
+    channel_means = np.mean(masked_pixels, axis=0)  
+    target_gray   = np.mean(channel_means)       
 
+    for c in range(3):
+        ch_mean = channel_means[c]
+        scale = target_gray / ch_mean if ch_mean > 0 else 1.0
+        balanced[:, :, c] = np.clip(img_float[:, :, c] * scale, 0, 1)
     return balanced, mask
 
 # ─────────────────────────────────────────────────────────────
@@ -280,7 +284,7 @@ def extract_all_modalities(path, cfg, augment=False):
 
     # 1. White balance
     rgb_raw  = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-    rgb_f, _ = white_patch(rgb_raw)
+    rgb_f, _ = gray_edge(rgb_raw)
     bgr_wb   = cv2.cvtColor(
         (np.clip(rgb_f, 0, 1) * 255).astype(np.uint8), cv2.COLOR_RGB2BGR
     )

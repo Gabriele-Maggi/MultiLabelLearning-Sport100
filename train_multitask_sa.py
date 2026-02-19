@@ -271,16 +271,16 @@ def train_seg_class_model(rank, world_size):
     DATA_DIR = "exam_dataset"  # Update with your dataset path
     
     # Model paths
-    MODEL_PATH = "./Models/FINAL-2-seg_class_model.pth"
-    MODEL_PATH_F = "./Models/FINAL-2-seg_class_model_full.pth"
-    LOSS_FN_PATH = "./Models/FINAL-2-seg_class_loss_fn.pth"
+    MODEL_PATH = "./Models/FINAL-SIMCLR-seg_class_model.pth"
+    MODEL_PATH_F = "./Models/FINAL-SIMCLR-seg_class_model_full.pth"
+    LOSS_FN_PATH = "./Models/FINAL-SIMCLR-seg_class_loss_fn.pth"
 
     # Early Stopping Configuration
     EARLY_STOPPING_PATIENCE = 30
     EARLY_STOPPING_MIN_DELTA = 0.001
-    BEST_MODEL_PATH = "./Models/FINAL-2-seg_class_model_best.pth"
-    BEST_MODEL_PATH_F = "./Models/FINAL-2-seg_class_model_best_full.pth"
-    BEST_LOSS_FN_PATH = "./Models/FINAL-2-seg_class_loss_fn_best.pth"
+    BEST_MODEL_PATH = "./Models/FINAL-SIMCLR-seg_class_model_best.pth"
+    BEST_MODEL_PATH_F = "./Models/FINAL-SIMCLR-seg_class_model_best_full.pth"
+    BEST_LOSS_FN_PATH = "./Models/FINAL-SIMCLR-seg_class_loss_fn_best.pth"
     
     # ==== only: Weight for combining segmentation and classification in early stopping
     SEG_WEIGHT = 0.5  # ==== only: 0.5 = equal importance, adjust based on task priority

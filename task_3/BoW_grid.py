@@ -15,6 +15,9 @@ MODIFICATION: Superpixel segmentation replaced with a regular grid of points
 (GRID_POINTS per image). All other logic is unchanged.
 """
 
+# Results Test: (19.20%)
+# Result Test degraded: 12.00%
+
 import os
 import time
 import numpy as np
@@ -37,7 +40,7 @@ import joblib
 # CONFIGURATION
 # ─────────────────────────────────────────────────────────────
 TRAIN_ROOT   = "../exam_dataset/valid/"
-TEST_ROOT    = "../exam_dataset/test/"
+TEST_ROOT    = "../exam_dataset/test_degradato/"
 IMSIZE       = 224
 
 K            = 200           # vocabulary size

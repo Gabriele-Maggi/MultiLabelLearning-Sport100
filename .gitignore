@@ -9,3 +9,6 @@ runs/
 __pycache__
 
 *.pt
+
+task_3/cache/
+Visualization/

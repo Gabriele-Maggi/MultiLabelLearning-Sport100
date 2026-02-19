@@ -154,11 +154,11 @@ def train_multitask_model(rank, world_size, attention_param=True):
     MAPPING_FILE = "./Artifacts/mapping.json"
     
     if attention_param:
-        TYPE = "attention_6_prep"
+        TYPE = "attention_6_preprocessing_pipe_"
         ATTENTION = True
     else:
         print("Four head model")
-        TYPE = "four-heads-Final_prep"
+        TYPE = "four-heads-Final"
         ATTENTION = False
 
     MODEL_PATH = f"./Models/multitask_model_{TYPE}.pth"
@@ -200,12 +200,12 @@ def train_multitask_model(rank, world_size, attention_param=True):
         dropout=0.3,
         use_attention_fusion=ATTENTION,
     )
-
+    # FINAL-SCLR-multitask_model_attention_6_prep_best
     # state_dict = torch.load(BEST_MODEL_PATH, weights_only=False)
     # model.load_state_dict(state_dict)
     # print("Model loaded successfully!")
 
-    # model = PreprocessingWrapper(model, load_pret="Models/FINAL-multitask_model_attention_6_best.pth")
+    model = PreprocessingWrapper(model, load_pret="Models/FINAL-SCLR-multitask_model_attention_6_prep_best.pth")
     
     model = model.to(rank)
 
@@ -630,7 +630,7 @@ def main():
     # args.attention
 
     
-    ATT = False
+    ATT = True
     mp.spawn(train_multitask_model, args=(world_size, ATT,), nprocs=world_size, join=True)
 
 
