@@ -1,13 +1,15 @@
-"""
-compare_runs.py
-===============
-Load two cached runs (e.g. test vs test-degraded) and plot:
-  1. baseline_comparison.png  – fixed baseline vs our runs (fused accuracy only)
-  2. modality_comparison.png  – per-modality + fused for both runs
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
 
+
+"""
+compare_runs.py===============
+Load two cached runs (e.g. test vs test-degraded) and plot:
+  1. baseline_comparison.png 
+  2. modality_comparison.png 
 Usage:
     python compare_runs.py <hash_test> <hash_degraded>
-
 Example:
     python compare_runs.py abc1234567 def9876543
 """
@@ -21,14 +23,13 @@ from BoWLate import *
 
 MODALITIES = ["sift", "lbp", "color", "gabor"]
 
-# ── Fixed baseline results ─────────────────────────────────────────────────────
+# Fixed baseline results 
 BASELINE = {
     "Test":          19.20,
     "Test Degraded": 12.00,
 }
 
-# ── Cache helpers ──────────────────────────────────────────────────────────────
-
+# Cache helpers 
 def load_cache(name, h, cache_dir="cache"):
     path = os.path.join(cache_dir, f"{name}_{h}.pkl")
     if not os.path.exists(path):
@@ -44,8 +45,7 @@ def descs_to_bow(descs, vocab, k):
     return np.bincount(words, minlength=k).astype(np.float32)
 
 
-# ── Evaluate one run ───────────────────────────────────────────────────────────
-
+# Evaluate one run 
 def evaluate(h, cache_dir="cache"):
     pipelines             = load_cache("pipelines",  h, cache_dir)
     test_feats, test_lbls = load_cache("test_feats", h, cache_dir)
@@ -74,8 +74,7 @@ def evaluate(h, cache_dir="cache"):
     return accs
 
 
-# ── Plot 1: Baseline vs our fused results (grouped by condition) ───────────────
-
+# Plot 1: Baseline vs our fused results
 def plot_baseline(accs_test, accs_deg, out="baseline_comparison.png"):
     COLOR_BASE = "#F4A8A8"   # light red
     COLOR_OURS = "#A8C8F0"   # light blue
@@ -111,8 +110,7 @@ def plot_baseline(accs_test, accs_deg, out="baseline_comparison.png"):
     print(f"Saved → {out}")
 
 
-# ── Plot 2: Per-modality + fused for test vs degraded ─────────────────────────
-
+# Plot 2: Per-modality + fused for test vs degraded 
 def plot_modalities(accs_test, accs_deg, out="modality_comparison.png"):
     keys  = MODALITIES + ["fused"]
     x     = np.arange(len(keys))
@@ -146,8 +144,7 @@ def plot_modalities(accs_test, accs_deg, out="modality_comparison.png"):
     print(f"Saved → {out}")
 
 
-# ── Plot 3: Top-1 vs Top-10 fused accuracy ────────────────────────────────────
-
+# Plot 3: Top-1 vs Top-10 fused accuracy 
 def plot_top10(accs_test, accs_deg, out="top10_comparison.png"):
     labels = ["Test", "Test Degraded"]
     values = [accs_test["fused_top10"] * 100, accs_deg["fused_top10"] * 100]
@@ -176,8 +173,7 @@ def plot_top10(accs_test, accs_deg, out="top10_comparison.png"):
     print(f"Saved → {out}")
 
 
-# ── Main ───────────────────────────────────────────────────────────────────────
-
+# Main 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("hash_test",     help="Cache hash for the normal test run")

@@ -1,3 +1,7 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 from libs import *
 import torch
 from pytorch_grad_cam import GradCAM
@@ -11,7 +15,7 @@ from pathlib import Path
 from torchvision import transforms
 import random
 
-# ── Class registry ──────────────────────────────────────────────────────────────
+# Class registry 
 CLASS_INFO = {
     0:  ("Background",     [0,   0,   0]),
     1:  ("Person",         [220, 20,  60]),
@@ -40,7 +44,7 @@ for cls_id, (_, rgb) in CLASS_INFO.items():
     COLOR_TABLE[cls_id] = rgb
 
 
-# ── Model wrapper ───────────────────────────────────────────────────────────────
+# Model wrapper 
 class SegClassWrapper(torch.nn.Module):
     def __init__(self, model, output_type='classification'):
         super().__init__()
@@ -52,7 +56,7 @@ class SegClassWrapper(torch.nn.Module):
         return clf_logits if self.output_type == 'classification' else seg_logits
 
 
-# ── Core functions ──────────────────────────────────────────────────────────────
+# Core functions 
 def visualize_gradcam(model, image_path, output_type='classification', target_class_id=None):
     model.eval()
     wrapper_model = SegClassWrapper(model, output_type=output_type)
@@ -123,7 +127,6 @@ def create_comprehensive_visualization(model, image_path, num_classes=20):
     original, mask, blended, seg_pred = visualize_segmentation(model, image_path, num_classes)
     gradcam_clf = visualize_gradcam(model, image_path, output_type='classification')
 
-    # ── Tight layout: 2 rows × 3 cols, legend in right column ──────────────────
     fig = plt.figure(figsize=(14, 8))
 
     # Pull sport name from path for a nicer title
@@ -139,7 +142,7 @@ def create_comprehensive_visualization(model, image_path, num_classes=20):
     ax_blend  = fig.add_subplot(gs[1, 1])
     ax_legend = fig.add_subplot(gs[:, 2])
 
-    # ── Image panels ────────────────────────────────────────────────────────────
+    # Image panels 
     for ax, img, title in [
         (ax_orig,  original, 'Original'),
         (ax_mask,  mask,     'Seg Mask'),
@@ -154,7 +157,7 @@ def create_comprehensive_visualization(model, image_path, num_classes=20):
     ax_cam.set_title('GradCAM (clf)', fontsize=9, fontweight='bold', pad=3)
     ax_cam.axis('off')
 
-    # ── Legend ──────────────────────────────────────────────────────────────────
+    # Legend 
     present_ids = set(np.unique(seg_pred).tolist())
 
     patches = []
@@ -192,7 +195,7 @@ def create_comprehensive_visualization(model, image_path, num_classes=20):
     return fig
 
 
-# ── Helpers ─────────────────────────────────────────────────────────────────────
+# Helpers 
 def get_random_test_images(test_dir, n=4, seed=None):
     """Randomly pick n images from any sub-folder of test_dir."""
     test_dir = Path(test_dir)
@@ -205,15 +208,15 @@ def get_random_test_images(test_dir, n=4, seed=None):
     return [str(p) for p in rng.sample(all_images, min(n, len(all_images)))]
 
 
-# ── Main ─────────────────────────────────────────────────────────────────────────
+# Main 
 if __name__ == "__main__":
 
     MODEL_PATH    = "./Models/FINAL-SIMCLR-seg_class_model_best.pth"
     TEST_DIR      = "exam_dataset/test"
-    NUM_IMAGES    = 4          # how many random images to visualise
+    NUM_IMAGES    = 4        
     NUM_SEG_CLASSES = 20
     OUTPUT_DIR    = "./Visualization"
-    RANDOM_SEED   = None       # set an int for reproducibility, None for true random
+    RANDOM_SEED   = None    
 
     Path(OUTPUT_DIR).mkdir(parents=True, exist_ok=True)
 

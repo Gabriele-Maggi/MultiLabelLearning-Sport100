@@ -1,3 +1,7 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 """
 Simple Model Visualization Script
 Visualizes the MultiTask_Seg_Class model architecture
@@ -27,7 +31,7 @@ def visualize_model():
     # Create model
     print("\n1. Creating model...")
     model = MultiTask_Seg_Class(
-        pretrained=False,  # No pretrained weights needed for visualization
+        pretrained=False,  
         num_seg_classes=NUM_SEG_CLASSES,
         num_clf_classes=NUM_CLF_CLASSES,
         shared_hidden_dim=512,
@@ -40,14 +44,13 @@ def visualize_model():
     model = model.to(device)
     model.eval()
     
-    print(f"   ✓ Model created on {device}")
-    print(f"   ✓ Segmentation classes: {NUM_SEG_CLASSES}")
-    print(f"   ✓ Classification classes: {NUM_CLF_CLASSES}")
+    print(f"Model created on {device}")
+    print(f"Segmentation classes: {NUM_SEG_CLASSES}")
+    print(f"Classification classes: {NUM_CLF_CLASSES}")
     
-    # Create dummy input
     dummy_input = torch.randn(INPUT_SIZE).to(device)
     
-    # 1. Print model summary using torchinfo
+    # Print model summary using torchinfo
     print("\n2. Generating model summary...")
     try:
         from torchinfo import summary
@@ -55,9 +58,9 @@ def visualize_model():
         summary(model, input_size=INPUT_SIZE, device=device)
         print("=" * 60)
     except ImportError:
-        print("   ⚠ torchinfo not installed. Install with: pip install torchinfo")
+        print("torchinfo not installed. Install with: pip install torchinfo")
     
-    # 2. Create architecture visualization with torchview
+    # Create architecture visualization with torchview
     print("\n3. Creating architecture diagram...")
     try:
         from torchview import draw_graph
@@ -69,7 +72,7 @@ def visualize_model():
             model, 
             input_data=dummy_input,
             graph_name="MultiTask_Seg_Class_Architecture",
-            depth=4,  # Show more detail
+            depth=4,  
             device=device,
             save_graph=True,
             directory="./visualizations",
@@ -77,13 +80,13 @@ def visualize_model():
             expand_nested=True,
         )
         
-        print("   ✓ Architecture diagram saved to ./visualizations/model_architecture.png")
+        print("Architecture diagram saved to ./visualizations/model_architecture.png")
         
     except ImportError:
-        print("   ⚠ torchview not installed. Install with: pip install torchview")
+        print("torchview not installed. Install with: pip install torchview")
     except Exception as e:
-        print(f"   ⚠ Could not create diagram: {e}")
-        print("   Tip: Ensure 'graphviz' is installed (sudo apt install graphviz)")
+        print(f"Could not create diagram: {e}")
+        print("Tip: Ensure 'graphviz' is installed (sudo apt install graphviz)")
     
     # 3. Test forward pass and print output shapes
     print("\n4. Testing forward pass...")

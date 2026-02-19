@@ -1,3 +1,7 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 import os
 
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
@@ -57,7 +61,6 @@ def validate(model, valid_loader, criterion, rank, device):
     ).to(device)
 
     # Aggregate sums across all GPUs
-    # This sums up: [Global_Loss_Sum, Global_Correct_Sum, Global_Sample_Count]
     dist.all_reduce(metrics, op=dist.ReduceOp.SUM)
 
     # Unpack aggregated values
@@ -87,6 +90,7 @@ def train_model(rank, world_size, args):
     NUM_CLASSES = 100
     PRETRAIN = False
     MODEL_TYPE = "simclr_added"
+
     # ========== Early Stopping Configuration ==========
     EARLY_STOPPING_PATIENCE = 10  # Stop if no improvement for 10 epochs
     best_val_acc = 0.0
@@ -103,24 +107,22 @@ def train_model(rank, world_size, args):
         writer = SummaryWriter(log_dir=log_dir)
         print(f"TensorBoard logs will be saved to: {log_dir}")
 
-    # 2. Model Setup
+    # 2. Model Setup BASELINE
     # model = Model(num_classes=NUM_CLASSES, pretrained=PRETRAIN).to(rank)
 
-    
+    # IF MOCO DOWNSTREAM
     #moco_model = load_moco_model("./Models/moco_mixdata_best_model.pth")
     #model = create_downstream_moco_model(
     #    moco_model,
     #).to(rank)
     
-
-    
+    # IF CONT DOWNST
     con_model = load_contrastive_model("./Models/mobilenet_v2_simclr_pretrain.pth")
     model = create_downstream_model(
         con_model,
         num_classes=NUM_CLASSES,
-        freeze_backbone=False,  # Freeze backbone
-        freeze_projector=False,  # Freeze projector too
-        # Use projector output (256D instead of 1280D)
+        freeze_backbone=False,  
+        freeze_projector=False,  
         use_projector_features=True,
     ).to(rank)
     
@@ -176,18 +178,19 @@ def train_model(rank, world_size, args):
         threshold=1e-4,  
         cooldown=5      
     )
+
     # Track metrics for plotting
     train_losses = []
     val_losses = []
     val_accuracies = []
 
-    # ========== NEW: Resume from Checkpoint ==========
+    # ========== Resume from Checkpoint ==========
     if args.resume:
         checkpoint_path = args.checkpoint_path
         if os.path.isfile(checkpoint_path):
             if rank == 0:
                 print(f"\n{'='*60}")
-                print(f"📂 Loading checkpoint from: {checkpoint_path}")
+                print(f"Loading checkpoint from: {checkpoint_path}")
                 print(f"{'='*60}\n")
             
             # Load checkpoint
@@ -216,7 +219,7 @@ def train_model(rank, world_size, args):
                 scheduler.load_state_dict(checkpoint['scheduler_state_dict'])
             
             if rank == 0:
-                print(f"✅ Checkpoint loaded successfully!")
+                print(f"Checkpoint loaded successfully!")
                 print(f"   Resuming from epoch: {start_epoch}")
                 print(f"   Best validation accuracy: {best_val_acc:.2f}%")
                 print(f"   Best validation loss: {best_val_loss:.4f}")
@@ -225,10 +228,10 @@ def train_model(rank, world_size, args):
                 print(f"{'='*60}\n")
         else:
             if rank == 0:
-                print(f"⚠️  Checkpoint file not found: {checkpoint_path}")
+                print(f"Checkpoint file not found: {checkpoint_path}")
                 print(f"Starting training from scratch...\n")
-    # =================================================
 
+    # =================================================
     # 4. Training Loop
     for epoch in range(start_epoch, NUM_EPOCHS):
         train_sampler.set_epoch(epoch)
@@ -300,8 +303,8 @@ def train_model(rank, world_size, args):
                 best_val_loss = val_loss
                 patience_counter = 0
                 
-                print(f"🎯 New best validation accuracy: {best_val_acc:.2f}%")
-                print("💾 Saving best model...")
+                print(f"New best validation accuracy: {best_val_acc:.2f}%")
+                print("Saving best model...")
                 
                 # Create Models directory if it doesn't exist
                 os.makedirs("./Models", exist_ok=True)
@@ -327,7 +330,7 @@ def train_model(rank, world_size, args):
                 torch.save(checkpoint, f"./Models/mobilenet_v2_{MODEL_TYPE}_checkpoint.pth")
                 # ===========================================================================
                 
-                print(f"✅ Best model saved at epoch {epoch + 1}")
+                print(f"Best model saved at epoch {epoch + 1}")
                 
                 # Log to TensorBoard
                 writer.add_text("Best_Model", 
@@ -341,7 +344,7 @@ def train_model(rank, world_size, args):
             
             # Early Stopping Check
             if patience_counter >= EARLY_STOPPING_PATIENCE:
-                print(f"\n🛑 Early stopping triggered after {epoch + 1} epochs")
+                print(f"\nEarly stopping triggered after {epoch + 1} epochs")
                 print(f"Best validation accuracy: {best_val_acc:.2f}%")
                 writer.add_text("Early_Stopping", 
                                f"Training stopped at epoch {epoch + 1}. Best accuracy: {best_val_acc:.2f}%",

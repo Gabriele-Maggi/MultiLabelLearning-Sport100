@@ -1,3 +1,7 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 import os
 import matplotlib.pyplot as plt
 import torch
@@ -23,11 +27,13 @@ def train_model(rank, world_size):
     # 1. Hyperparameters
     BATCH_SIZE = 190
     NUM_EPOCHS = 150
+    
     LEARNING_RATE = 1e-3
     DATA_DIR = "exam_dataset"
+
     PROJECTION_DIM = 256
-    QUEUE_SIZE = 65536  # MoCo queue size (should be divisible by batch_size * world_size)
-    MOMENTUM = 0.999  # Momentum for key encoder update
+    QUEUE_SIZE = 65536  # MoCo queue size
+    MOMENTUM = 0.999    # Momentum for key encoder update
     TEMPERATURE = 0.07  # Temperature for contrastive loss
     PRETRAIN = False
 
@@ -63,8 +69,8 @@ def train_model(rank, world_size):
     )
 
     # 4. Loss and Optimizer
-    # MoCo uses CrossEntropyLoss since the forward pass returns logits and labels
     criterion = nn.CrossEntropyLoss().to(rank)
+
     # SGD as paper implementation
     # optimizer = optim.SGD(model.parameters(), lr=LEARNING_RATE, momentum=0.9, weight_decay=1e-4)
     optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE)

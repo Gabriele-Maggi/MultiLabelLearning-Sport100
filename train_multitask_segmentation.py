@@ -1,3 +1,7 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 import os
 
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
@@ -98,7 +102,7 @@ def validate_seg_class(model, loss_fn, valid_loader, rank, device, seg_class, de
             sum_seg_correct_pixels += correct_pixels
             sum_seg_total_pixels += total_pixels
 
-            # Calculate IoU per class (CORRECTED VERSION)
+            # Calculate IoU per class
             for cls in range(seg_class):
                 # Masks for current class
                 pred_mask = (seg_preds == cls)
@@ -265,10 +269,13 @@ def train_seg_class_model(rank, world_size):
     setup(rank, world_size)
 
     # 1. Hyperparameters
-    BATCH_SIZE = 128  # Smaller batch size for segmentation (memory intensive)
+    BATCH_SIZE = 128  
+    # Smaller batch size for segmentation (memory intensive)
+
     NUM_EPOCHS = 250
     LEARNING_RATE = 1e-3
-    DATA_DIR = "exam_dataset"  # Update with your dataset path
+    DATA_DIR = "exam_dataset"  
+    # Update with your dataset path
     
     # Model paths
     MODEL_PATH = "./Models/FINAL-SIMCLR-seg_class_model.pth"
@@ -282,13 +289,13 @@ def train_seg_class_model(rank, world_size):
     BEST_MODEL_PATH_F = "./Models/FINAL-SIMCLR-seg_class_model_best_full.pth"
     BEST_LOSS_FN_PATH = "./Models/FINAL-SIMCLR-seg_class_loss_fn_best.pth"
     
-    # ==== only: Weight for combining segmentation and classification in early stopping
-    SEG_WEIGHT = 0.5  # ==== only: 0.5 = equal importance, adjust based on task priority
-    CLF_WEIGHT = 0.5  # ==== only: must sum to 1.0 with SEG_WEIGHT
+    #  Weight for combining segmentation and classification in early stopping
+    SEG_WEIGHT = 0.5 
+    CLF_WEIGHT = 0.5 
 
     # Task-specific settings
-    NUM_SEG_CLASSES = 20  # e.g., Pascal VOC
-    NUM_CLF_CLASSES = 100  # Update based on your classification task
+    NUM_SEG_CLASSES = 20   # 20 fixed class extracted by YOLO
+    NUM_CLF_CLASSES = 100 
     PRETRAIN = True
     
     # TensorBoard setup (only on rank 0)
@@ -361,7 +368,8 @@ def train_seg_class_model(rank, world_size):
     learned_weights = {"w_seg": [], "w_clf": []}
 
     # Early stopping and best model tracking
-    best_val_metric = 0.0  # Track best combined metric (seg + clf)
+    best_val_metric = 0.0  
+    # Track best combined metric (seg + clf)
     best_val_loss = float('inf')
     epochs_no_improve = 0
     early_stop = False
@@ -446,10 +454,10 @@ def train_seg_class_model(rank, world_size):
 
         # Early stopping and best model logic (rank 0 only)
         if rank == 0:
-            # ==== only: Calculate COMBINED metric (segmentation + classification)
-            current_seg_metric = val_metrics_epoch["seg_mean_iou"]  # ==== only
-            current_clf_metric = val_metrics_epoch["clf_accuracy"]  # ==== only
-            current_val_metric = (SEG_WEIGHT * current_seg_metric + CLF_WEIGHT * current_clf_metric)  # ==== only
+            #  Calculate COMBINED metric (segmentation + classification)
+            current_seg_metric = val_metrics_epoch["seg_mean_iou"]  
+            current_clf_metric = val_metrics_epoch["clf_accuracy"]  
+            current_val_metric = (SEG_WEIGHT * current_seg_metric + CLF_WEIGHT * current_clf_metric)  
             
             current_val_loss = avg_val_losses["total"]
             
@@ -462,9 +470,9 @@ def train_seg_class_model(rank, world_size):
                 is_best = True
                 
                 # Save best model
-                print(f"\n🌟 NEW BEST MODEL! Combined Metric: {best_val_metric:.2f}%")  # ==== only
-                print(f"   Segmentation Mean IoU: {current_seg_metric:.2f}%")  # ==== only
-                print(f"   Classification Accuracy: {current_clf_metric:.2f}%")  # ==== only
+                print(f"\n NEW BEST MODEL! Combined Metric: {best_val_metric:.2f}%")  # 
+                print(f"   Segmentation Mean IoU: {current_seg_metric:.2f}%")  # 
+                print(f"   Classification Accuracy: {current_clf_metric:.2f}%")  # 
                 print(f"   Saving best model to {BEST_MODEL_PATH}")
                 
                 os.makedirs("./Models", exist_ok=True)
@@ -473,22 +481,22 @@ def train_seg_class_model(rank, world_size):
                 _loss = loss_fn.module if hasattr(loss_fn, 'module') else loss_fn
 
                 torch.save(_model.state_dict(), BEST_MODEL_PATH)
-                # torch.save(_model, BEST_MODEL_PATH_F)
+                # torch.save(_model, BEST_MODEL_PATH_F) # <-- Broken
                 torch.save(_loss.state_dict(), BEST_LOSS_FN_PATH)
                 
-                print(f"   ✓ Best model saved successfully!\n")
+                print(f"Best model saved successfully!\n")
             else:
                 # No improvement
                 epochs_no_improve += 1
-                print(f"\n⏳ No improvement for {epochs_no_improve}/{EARLY_STOPPING_PATIENCE} epochs")  # ==== only
-                print(f"   Current Combined Metric: {current_val_metric:.2f}% | Best Combined Metric: {best_val_metric:.2f}%")  # ==== only
-                print(f"   Current Seg IoU: {current_seg_metric:.2f}% | Clf Acc: {current_clf_metric:.2f}%\n")  # ==== only
+                print(f"\n No improvement for {epochs_no_improve}/{EARLY_STOPPING_PATIENCE} epochs")  # 
+                print(f"   Current Combined Metric: {current_val_metric:.2f}% | Best Combined Metric: {best_val_metric:.2f}%")  # 
+                print(f"   Current Seg IoU: {current_seg_metric:.2f}% | Clf Acc: {current_clf_metric:.2f}%\n")  # 
                 
                 # Check if we should stop
                 if epochs_no_improve >= EARLY_STOPPING_PATIENCE:
                     early_stop = True
-                    print(f"\n🛑 EARLY STOPPING triggered after {epoch + 1} epochs")
-                    print(f"   Best Combined Metric: {best_val_metric:.2f}%")  # ==== only
+                    print(f"\n EARLY STOPPING triggered after {epoch + 1} epochs")
+                    print(f"   Best Combined Metric: {best_val_metric:.2f}%")  # 
                     print(f"   Best Validation Loss: {best_val_loss:.4f}\n")
 
             # Store training losses
@@ -533,10 +541,10 @@ def train_seg_class_model(rank, world_size):
                 for key, value in epoch_weights.items():
                     writer.add_scalar(f"Weights/{key}", value, epoch)
                 
-                # ==== only: Early stopping metrics (updated for combined metric)
-                writer.add_scalar("EarlyStopping/BestCombinedMetric", best_val_metric, epoch)  # ==== only
-                writer.add_scalar("EarlyStopping/CurrentSegIoU", current_seg_metric, epoch)  # ==== only
-                writer.add_scalar("EarlyStopping/CurrentClfAcc", current_clf_metric, epoch)  # ==== only
+                #  Early stopping metrics (updated for combined metric)
+                writer.add_scalar("EarlyStopping/BestCombinedMetric", best_val_metric, epoch)  # 
+                writer.add_scalar("EarlyStopping/CurrentSegIoU", current_seg_metric, epoch)  # 
+                writer.add_scalar("EarlyStopping/CurrentClfAcc", current_clf_metric, epoch)  # 
                 writer.add_scalar("EarlyStopping/EpochsNoImprove", epochs_no_improve, epoch)
                 writer.add_scalar("EarlyStopping/IsBest", 1.0 if is_best else 0.0, epoch)
                 writer.add_scalar("EarlyStopping/BestValLoss", best_val_loss, epoch)
@@ -554,7 +562,7 @@ def train_seg_class_model(rank, world_size):
                 print("\n" + "=" * 60)
                 print("Training stopped early!")
                 print(f"Best model saved at: {BEST_MODEL_PATH}")
-                print(f"Best Combined Metric: {best_val_metric:.2f}%")  # ==== only
+                print(f"Best Combined Metric: {best_val_metric:.2f}%")  # 
                 print("=" * 60 + "\n")
             break
 
@@ -564,7 +572,7 @@ def train_seg_class_model(rank, world_size):
         print("TRAINING SUMMARY:")
         print(f"{'=' * 60}")
         print(f"Total Epochs Completed: {epoch + 1}/{NUM_EPOCHS}")
-        print(f"Best Combined Metric: {best_val_metric:.2f}%")  # ==== only
+        print(f"Best Combined Metric: {best_val_metric:.2f}%")  # 
         print(f"Best Validation Loss: {best_val_loss:.4f}")
         print(f"Best model saved at: {BEST_MODEL_PATH}")
         print(f"Final model saved at: {MODEL_PATH}")

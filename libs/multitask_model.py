@@ -141,7 +141,7 @@ class MultiTaskWithFusionModel(nn.Module):
 
             self.fusion_classifier = nn.Sequential(
                 # Shared hidden dim because there is the skip connection from shrd layr
-                nn.Linear(shared_hidden_dim, task_hidden_dim), # shared_hidden_dim+task_hidden_dim
+                nn.Linear(shared_hidden_dim + task_hidden_dim, task_hidden_dim), # 
                 nn.ReLU(),
                 nn.Dropout(dropout),
                 nn.BatchNorm1d(task_hidden_dim),
@@ -186,7 +186,8 @@ class MultiTaskWithFusionModel(nn.Module):
             fused_repr, attention_weights = self.fusion_attention(  
                   env_feat, obj_feat, type_feat
             )
-            fused_combined = fused_repr + shared_repr # torch.cat([fused_repr, shared_repr], dim=1) # <---
+            # not used for shape mismatch: fused_repr + shared_repr (worse results)
+            fused_combined = torch.cat([fused_repr, shared_repr], dim=1) # <---
             fused_logits = self.fusion_classifier(fused_combined) # <---
         
         else:

@@ -1,3 +1,7 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 import os
 
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
@@ -15,10 +19,6 @@ from torchvision import datasets, transforms
 from tqdm import tqdm
 from libs import *
 
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Evaluation helpers
-# ──────────────────────────────────────────────────────────────────────────────
 
 def evaluate_on_testset(model, test_dir, device, batch_size=128, is_multitask=False, is_seg_class=False):
     """Evaluate model on a test directory – returns accuracy only."""
@@ -251,18 +251,25 @@ def collect_all_results(
         },
         {
             "name": "Multi-Label Attention preprocessing",
-            "path": f"{models_dir}/FINAL-SCLR-multitask_model_attention_6_prep_best_full.pth",
+            "path": f"{models_dir}/FINAL-RES-SCLR-multitask_model_attention_6_preprocessing_pipe__best_full.pth",
             "is_multitask": True,
             "attention": True,
             "is_seg_class": False,
         },
-        {
-            "name": "Multi-Label Attention w/pre-processing",
-            "path": f"{models_dir}/FINAL-SCLR-multitask_model_attention_6_preprocessing_pipe__best_full.pth",
-            "is_multitask": True,
-            "attention": True,
-            "is_seg_class": False,
-        },
+        # {
+        #     "name": "Multi-Label Attention preprocessing",
+        #     "path": f"{models_dir}/FINAL-SCLR-multitask_model_attention_6_prep_best_full.pth",
+        #     "is_multitask": True,
+        #     "attention": True,
+        #     "is_seg_class": False,
+        # },
+        # {
+        #     "name": "Multi-Label Attention w/pre-processing",
+        #     "path": f"{models_dir}/FINAL-SCLR-multitask_model_attention_6_preprocessing_pipe__best_full.pth",
+        #     "is_multitask": True,
+        #     "attention": True,
+        #     "is_seg_class": False,
+        # },
         {
             "name": "Seg+Class Model",
             "path": f"{models_dir}/FINAL-SIMCLR-seg_class_model_best.pth",

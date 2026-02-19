@@ -1,3 +1,7 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 import os
 
 import matplotlib.pyplot as plt
@@ -36,7 +40,7 @@ def train_model(rank, world_size):
     model = DDP(model, device_ids=[rank])
     # transform = model.module.get_preprocessing()
 
-    # 3. Data Preparation with DistributedSampler
+    # 3. Data Preparation
     folders = [f"{DATA_DIR}/train", f"pretrain_dataset/human-rec-dataset/train"]
     datasets_list = [datasets.ImageFolder(root=folder) for folder in folders]
     combined_dataset = ConcatDataset(datasets_list)
@@ -110,7 +114,7 @@ def train_model(rank, world_size):
         if rank == 0:
             train_losses.append(avg_train_loss)
 
-    # 6 Save model and plot results (only on rank 0)
+    # 6 Save model and plot results 
     if rank == 0:
         print("Saving model...")
         torch.save(model.module.state_dict(), "./Models/mobilenet_v2_simclr_pretrain.pth")

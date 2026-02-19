@@ -1,3 +1,7 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 from libs import *
 import torch
 from pytorch_grad_cam import GradCAM
@@ -8,7 +12,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
 
-# Class label mappings per head
+# Class label mappings
 HEAD_LABELS = {
     'env': {
         'title': 'Environment (Surface)',
@@ -24,7 +28,7 @@ HEAD_LABELS = {
     },
     'fused': {
         'title': 'Fused',
-        'classes': None  # No fixed mapping for fused head
+        'classes': None  # No fixed mapping
     },
 }
 
@@ -35,8 +39,7 @@ def get_predictions(model, input_tensor):
         outputs = model(input_tensor)
     
     preds = {}
-    # outputs is expected to be a dict like {'env': tensor, 'type': tensor, 'obj': tensor, 'fused': tensor}
-    # Adjust this block if your model returns a list or tuple instead
+
     if isinstance(outputs, dict):
         for task, logits in outputs.items():
             preds[task] = int(logits.argmax(dim=1).item())
@@ -59,10 +62,8 @@ def get_pred_label(task, pred_idx):
 
 def visualize_gradcam(model, image_path, task_name='fused', target_class_id=None):
     model.eval()
-    # Wrap the model
     wrapper_model = MultiTaskWrapper(model, task_name=task_name)
 
-    # Find target layer
     try:
         if hasattr(model.backbone, 'layer4'):
             target_layers = [model.backbone.layer4[-1]]
@@ -118,7 +119,7 @@ if __name__ == "__main__":
         if not Path(img_path).exists():
             continue
 
-        # ── Run inference once to get all head predictions ──────────────────
+        # Run inference once to get all head predictions 
         rgb_img = cv2.imread(img_path, 1)[:, :, ::-1]
         rgb_img_resized = np.float32(cv2.resize(rgb_img, (224, 224))) / 255
         input_tensor = preprocess_image(
@@ -128,7 +129,7 @@ if __name__ == "__main__":
         )
         predictions = get_predictions(model, input_tensor)
 
-        # ── Plot ─────────────────────────────────────────────────────────────
+        # Plot 
         fig, axes = plt.subplots(1, len(tasks), figsize=(15, 4))
         fig.suptitle(f'GradCAM: {Path(img_path).name}', fontsize=13, fontweight='bold')
 
@@ -139,7 +140,7 @@ if __name__ == "__main__":
                 axes[idx].imshow(vis)
                 axes[idx].axis('off')
 
-            # Build title: head name + predicted class
+            # Title
             pred_idx   = predictions.get(task, None)
             head_info  = HEAD_LABELS.get(task, {})
             head_title = head_info.get('title', tasks_tit[idx])

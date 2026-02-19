@@ -1,6 +1,9 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 """
 Visualize original images alongside their class-coloured YOLO segmentation masks.
-
 Dataset layout expected:
     train/
         class_A/
@@ -12,7 +15,6 @@ Dataset layout expected:
             img1.png    <- single-channel PNG; pixel value = class id (0-19)
         class_B/
             ...
-
 Each row = one sport class.
 Each sample = [Original | Coloured GT Mask] pair (no colourbar).
 """
@@ -26,7 +28,7 @@ import matplotlib.patches as mpatches
 from pathlib import Path
 from PIL import Image
 
-# ─────────────────────────────  CONFIG  ──────────────────────────────────────
+# CONFIG
 TRAIN_IMG_DIR   = "./exam_dataset/train/"
 TRAIN_SEG_DIR   = "./exam_dataset/train_seg_yolo/"
 OUTPUT_FILE     = "seg_masks_plot.png"
@@ -34,9 +36,8 @@ OUTPUT_FILE     = "seg_masks_plot.png"
 SELECTED_CLASSES = ["horse racing", "wheelchair racing", "speed skating"]
 MAX_CLASSES       = 6
 SAMPLES_PER_CLASS = 2
-# ─────────────────────────────────────────────────────────────────────────────
 
-# ── Class registry ────────────────────────────────────────────────────────────
+# Class registry 
 CLASS_INFO = {
     0:  ("Background",     [0,   0,   0]),
     1:  ("Person",         [220, 20,  60]),
@@ -72,18 +73,17 @@ np.random.seed(SEED)
 IMG_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 
 
-# ── helpers ───────────────────────────────────────────────────────────────────
-
+# helpers 
 def colourise_mask(mask: np.ndarray) -> np.ndarray:
     """Map a (H, W) class-id mask to an (H, W, 3) RGB image using CLASS_INFO."""
     ids = mask.astype(np.uint8)
-    return LUT[ids]          # fancy indexing → (H, W, 3)
+    return LUT[ids]        
 
 
 def load_mask(path) -> np.ndarray:
     img = Image.open(path)
     if img.mode == "P":
-        return np.array(img)               # palette PNG → raw indices
+        return np.array(img)             
     if img.mode in ("RGBA", "RGB"):
         img = img.convert("L")
     return np.array(img).astype(np.uint8)
@@ -119,8 +119,7 @@ def legend_patches(class_ids: set) -> list:
     return patches
 
 
-# ── main ──────────────────────────────────────────────────────────────────────
-
+# Main 
 def main():
     seg_root = Path(TRAIN_SEG_DIR)
     img_root = Path(TRAIN_IMG_DIR)
@@ -215,7 +214,7 @@ def main():
             ax_mask.set_xlabel(mask_path.stem, fontsize=6,
                                color="#666666", labelpad=3)
 
-    # ── global legend (below the figure) ─────────────────────────────────────
+    # Global legend (below the figure)
     patches = legend_patches(all_ids_seen - {0})   # skip background in legend
     if patches:
         fig.legend(
