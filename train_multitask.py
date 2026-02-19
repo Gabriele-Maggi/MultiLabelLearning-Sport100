@@ -1,3 +1,7 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 import os
 
 os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
@@ -16,7 +20,7 @@ from torch.utils.tensorboard import SummaryWriter
 from torchinfo import summary
 from torchvision import datasets
 from tqdm import tqdm
-
+import argparse
 
 def validate_multitask(model, loss_fn, valid_loader, rank, device):
     """
@@ -152,24 +156,37 @@ def train_multitask_model(rank, world_size):
     LEARNING_RATE = 1e-3
     DATA_DIR = "exam_dataset"
     MAPPING_FILE = "./Artifacts/mapping.json"
+    
+    # Set or not if attention model or 3+1
+    ATTENTION_PARAM = True
+    
+    if ATTENTION_PARAM:
+        TYPE = "attention_6_preprocessing_pipe_"
+        ATTENTION = True
+    else:
+        print("Four head model")
+        TYPE = "four-heads-Final"
+        ATTENTION = False
 
-    MODEL_PATH = "./Models/multitask_model_lw.pth"
-    MODEL_PATH_F = "./Models/multitask_model_lw_full.pth"
-    MODEL_WEIGHT = "./Models/loss_fn_lw.pth"
+    MODEL_PATH = f"./Models/multitask_model_{TYPE}.pth"
+    MODEL_PATH_F = f"./Models/multitask_model_{TYPE}_full.pth"
+    MODEL_WEIGHT = f"./Models/loss_fn_{TYPE}.pth"
 
     # NEW: Early Stopping Configuration
-    EARLY_STOPPING_PATIENCE = 10  # Stop if no improvement for this many epochs
-    EARLY_STOPPING_MIN_DELTA = 0.001  # Minimum change to qualify as improvement
-    BEST_MODEL_PATH = "./Models/multitask_model_lw_best.pth"
-    BEST_MODEL_PATH_F = "./Models/multitask_model_lw_best_full.pth"
-    BEST_LOSS_FN_PATH = "./Models/loss_fn_lw_best.pth"
+    EARLY_STOPPING_PATIENCE = 20  
+    EARLY_STOPPING_MIN_DELTA = 0.001  
+    BEST_MODEL_PATH = f"./Models/FINAL-RES-SCLR-multitask_model_{TYPE}_best.pth"
+    BEST_MODEL_PATH_F = f"./Models/FINAL-RES-SCLR-multitask_model_{TYPE}_best_full.pth"
+    BEST_LOSS_FN_PATH = f"./Models/loss_fn_{TYPE}_best.pth"
+    
 
     # Task-specific settings
-    NUM_ENV_CLASSES = 5
-    NUM_OBJ_CLASSES = 5
-    NUM_TYPE_CLASSES = 2
+    NUM_ENV_CLASSES = 4
+    NUM_OBJ_CLASSES = 4
+    NUM_TYPE_CLASSES = 4
     NUM_FUSED_CLASSES = 100
     PRETRAIN = True
+    LOAD_PRETRAIN = False
 
     # TensorBoard setup (only on rank 0)
     writer = None
@@ -188,8 +205,18 @@ def train_multitask_model(rank, world_size):
         num_fused_classes=NUM_FUSED_CLASSES,
         shared_hidden_dim=512,
         dropout=0.3,
-        use_attention_fusion=True,
-    ).to(rank)
+        use_attention_fusion=ATTENTION,
+    )
+
+    # FINAL-SCLR-multitask_model_attention_6_prep_best
+    # state_dict = torch.load(BEST_MODEL_PATH, weights_only=False)
+    # model.load_state_dict(state_dict)
+    # print("Model loaded successfully!")
+
+    model = PreprocessingWrapper(model, load_pret="Models/FINAL-SCLR-multitask_model_attention_6_prep_best.pth")
+    
+    model = model.to(rank)
+
 
     if rank == 0:
         summary(model, (1, 3, 224, 224))
@@ -218,15 +245,20 @@ def train_multitask_model(rank, world_size):
         base_val_dataset,
         val_transform,
         BATCH_SIZE,
-        validation=True
     )
 
     # 4. Optimizer and Scheduler
     optimizer = torch.optim.Adam(
         list(model.parameters()) + list(loss_fn.parameters()), lr=LEARNING_RATE
     )
-    scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min")
-
+    scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+        optimizer, 
+        mode="min", 
+        factor=0.5,       
+        patience=15,      
+        threshold=1e-4,  
+        cooldown=5      
+    )
     # Track metrics for plotting
     train_losses = {"total": [], "env": [], "obj": [], "type": [], "fused": []}
     val_losses = {"total": [], "env": [], "obj": [], "type": [], "fused": []}
@@ -234,10 +266,10 @@ def train_multitask_model(rank, world_size):
     learned_weights = {"w_env": [], "w_obj": [], "w_type": [], "w_fused": []}
 
     # NEW: Early stopping and best model tracking
-    best_val_accuracy = 0.0  # Track best fused accuracy
-    best_val_loss = float('inf')  # Track best validation loss
-    epochs_no_improve = 0  # Counter for early stopping
-    early_stop = False  # Flag to break training loop
+    best_val_accuracy = 0.0 
+    best_val_loss = float('inf')  
+    epochs_no_improve = 0  
+    early_stop = False  
 
     # Training loop
     for epoch in range(NUM_EPOCHS):
@@ -326,7 +358,6 @@ def train_multitask_model(rank, world_size):
                 "w_fused": (0.5 * torch.exp(-loss_fn.module.task_log_vars[3])).item(),
             }
 
-        # NEW: Early stopping and best model logic (rank 0 only)
         if rank == 0:
             # Check if this is the best model based on fused accuracy
             current_val_accuracy = val_accs["fused"]
@@ -341,7 +372,7 @@ def train_multitask_model(rank, world_size):
                 is_best = True
                 
                 # Save best model
-                print(f"\n🌟 NEW BEST MODEL! Validation Accuracy: {best_val_accuracy:.2f}%")
+                print(f"\n NEW BEST MODEL! Validation Accuracy: {best_val_accuracy:.2f}%")
                 print(f"   Saving best model to {BEST_MODEL_PATH}")
                 
                 os.makedirs("./Models", exist_ok=True)
@@ -349,17 +380,17 @@ def train_multitask_model(rank, world_size):
                 torch.save(model.module, BEST_MODEL_PATH_F)
                 torch.save(loss_fn.module.state_dict(), BEST_LOSS_FN_PATH)
                 
-                print(f"   ✓ Best model saved successfully!\n")
+                print(f"Best model saved successfully!\n")
             else:
                 # No improvement
                 epochs_no_improve += 1
-                print(f"\n⏳ No improvement for {epochs_no_improve}/{EARLY_STOPPING_PATIENCE} epochs")
+                print(f"\n No improvement for {epochs_no_improve}/{EARLY_STOPPING_PATIENCE} epochs")
                 print(f"   Current Val Acc: {current_val_accuracy:.2f}% | Best Val Acc: {best_val_accuracy:.2f}%\n")
                 
                 # Check if we should stop
                 if epochs_no_improve >= EARLY_STOPPING_PATIENCE:
                     early_stop = True
-                    print(f"\n🛑 EARLY STOPPING triggered after {epoch + 1} epochs")
+                    print(f"\n EARLY STOPPING triggered after {epoch + 1} epochs")
                     print(f"   Best Validation Accuracy: {best_val_accuracy:.2f}%")
                     print(f"   Best Validation Loss: {best_val_loss:.4f}\n")
 
@@ -405,7 +436,7 @@ def train_multitask_model(rank, world_size):
                 for key, value in epoch_weights.items():
                     writer.add_scalar(f"Weights/{key}", value, epoch)
                 
-                # NEW: Early stopping metrics
+                # Early stopping metrics
                 writer.add_scalar("EarlyStopping/BestValAccuracy", best_val_accuracy, epoch)
                 writer.add_scalar("EarlyStopping/EpochsNoImprove", epochs_no_improve, epoch)
                 writer.add_scalar("EarlyStopping/IsBest", 1.0 if is_best else 0.0, epoch)
@@ -414,7 +445,7 @@ def train_multitask_model(rank, world_size):
         # Learning rate scheduler step
         scheduler.step(avg_val_losses["total"])
         
-        # NEW: Broadcast early_stop flag to all processes
+        # Broadcast early_stop flag to all processes
         early_stop_tensor = torch.tensor([1.0 if early_stop else 0.0], dtype=torch.float32).to(rank)
         dist.broadcast(early_stop_tensor, src=0)
         
@@ -595,8 +626,12 @@ def get_fused_weight(epoch, total_epochs, start_val=1.0, end_val=2.0):
 
 
 def main():
+
     world_size = torch.cuda.device_count()
     print(f"Spawning training on {world_size} GPUs")
+
+    
+     ##### VERY IMPORTANT SET IF OR NOT USE 3+1 OR ATTENTION MODEL
     mp.spawn(train_multitask_model, args=(world_size,), nprocs=world_size, join=True)
 
 

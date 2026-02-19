@@ -1,5 +1,6 @@
 .env/
 exam_dataset/
+pretrain_dataset/
 Models/
 runs/
 
@@ -8,3 +9,6 @@ runs/
 __pycache__
 
 *.pt
+
+task_3/cache/
+Visualization/

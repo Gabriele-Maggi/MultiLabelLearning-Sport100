@@ -1,8 +1,13 @@
+# Authors: Alessandro Verdi & Gabriele Maggi  
+# Date: 2026-02
+# Visual Information Processing and Management - University of Milano-Bicocca
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 from libs.contrastive_model import *
+from libs.moco_model import *
 from libs.model import *
 
 
@@ -28,6 +33,7 @@ class MultiTaskUncertaintyLoss(nn.Module):
         loss_obj = F.cross_entropy(obj_logits, obj_labels)
         loss_type = F.cross_entropy(type_logits, type_labels)
         loss_fused = torch.tensor(0.0, device=env_logits.device)
+        
         if fused_logits is not None and fused_labels is not None:
             loss_fused = F.cross_entropy(fused_logits, fused_labels)
 
@@ -68,24 +74,26 @@ class MultiTaskWithFusionModel(nn.Module):
         num_env_classes: int = 5,
         num_obj_classes: int = 5,
         num_type_classes: int = 2,
-        num_fused_classes: int = 50,
+        num_fused_classes: int = 100,
         shared_hidden_dim: int = 512,
         task_hidden_dim: int = 256,
         dropout: float = 0.3,
+        use_preprocessing = False,
         use_attention_fusion: bool = True,
     ):
         super(MultiTaskWithFusionModel, self).__init__()
 
         self.use_attention_fusion = use_attention_fusion
         if pretrained:
-            self.base_model = load_contrastive_model(
-                "./Models/mobilenet_v2_ssl_pretrain.pth"
-            )
+            # Select the base model to start with.
+            # self.base_model = load_moco_model("./Models/moco_mixdata_best_model.pth")
+            self.base_model = load_contrastive_model("./Models/mobilenet_v2_simclr_pretrain.pth")
         else:
             self.base_model = Model()
 
         self.backbone, backbone_output_dim = self.base_model.get_backbone()
 
+        # Shared head for feature linearization
         self.shared_fc = nn.Sequential(
             nn.AdaptiveAvgPool2d(1),
             nn.Flatten(),
@@ -94,6 +102,7 @@ class MultiTaskWithFusionModel(nn.Module):
             nn.ReLU(),
         )
 
+        # ============================== HEADS ==============================
         self.env_features = nn.Sequential(
             nn.Linear(shared_hidden_dim, task_hidden_dim),
             nn.ReLU(),
@@ -109,43 +118,57 @@ class MultiTaskWithFusionModel(nn.Module):
         )
 
         self.type_features = nn.Sequential(
-            nn.Linear(shared_hidden_dim, task_hidden_dim // 2),
-            nn.ReLU(),
+            nn.Linear(shared_hidden_dim, task_hidden_dim ), # // 2 Deprecated
+            nn.ReLU(), 
             nn.Dropout(dropout),
-            nn.BatchNorm1d(task_hidden_dim // 2),
+            nn.BatchNorm1d(task_hidden_dim ), # // 2 
         )
 
 
         self.env_classifier = nn.Linear(task_hidden_dim, num_env_classes)
         self.obj_classifier = nn.Linear(task_hidden_dim, num_obj_classes)
-        self.type_classifier = nn.Linear(task_hidden_dim // 2, num_type_classes)
+        self.type_classifier = nn.Linear(task_hidden_dim, num_type_classes) # // 2 
 
-        if self.use_attention_fusion:
+        if self.use_attention_fusion: 
+            # Create the attention model thath take the feature from heads
             self.fusion_attention = TaskAttentionFusion(
                 env_dim=task_hidden_dim,
                 obj_dim=task_hidden_dim,
-                type_dim=task_hidden_dim // 2,
+                type_dim=task_hidden_dim,  # // 2 
                 hidden_dim=task_hidden_dim,
                 num_heads=8,
             )
 
             self.fusion_classifier = nn.Sequential(
-                nn.Linear(shared_hidden_dim, task_hidden_dim), # <- task_hidden_dim
+                # Shared hidden dim because there is the skip connection from shrd layr
+                nn.Linear(shared_hidden_dim + task_hidden_dim, task_hidden_dim), # 
+                nn.ReLU(),
+                nn.Dropout(dropout),
+                nn.BatchNorm1d(task_hidden_dim),
+                nn.Linear(task_hidden_dim, num_fused_classes),
+            )
+        else:
+            self.fusion_classifier = nn.Sequential(
+                # Simple classification Head for 3+1 model
+                nn.Linear(shared_hidden_dim, task_hidden_dim), 
                 nn.ReLU(),
                 nn.Dropout(dropout),
                 nn.BatchNorm1d(task_hidden_dim),
                 nn.Linear(task_hidden_dim, num_fused_classes),
             )
 
+
     def get_training_transforms(self):
+        # return the same transforms
         return self.base_model.get_training_transforms()
 
     def get_validation_transforms(self):
         return self.base_model.get_validation_transforms()
 
     def forward(self, x, return_attention_weights=False):
+
         features = self.backbone(x)
-        shared_repr = self.shared_fc(features)
+        shared_repr = self.shared_fc(features) 
 
         env_feat = self.env_features(shared_repr)
         obj_feat = self.obj_features(shared_repr)
@@ -160,10 +183,16 @@ class MultiTaskWithFusionModel(nn.Module):
 
         if self.use_attention_fusion:
             # Attention skipped
-            # fused_repr, attention_weights = self.fusion_attention(  
-            #      env_feat, obj_feat, type_feat
-            # )
+            fused_repr, attention_weights = self.fusion_attention(  
+                  env_feat, obj_feat, type_feat
+            )
+            # not used for shape mismatch: fused_repr + shared_repr (worse results)
+            fused_combined = torch.cat([fused_repr, shared_repr], dim=1) # <---
+            fused_logits = self.fusion_classifier(fused_combined) # <---
+        
+        else:
             fused_logits = self.fusion_classifier(shared_repr)
+
 
         if return_attention_weights:
             return (
@@ -181,15 +210,15 @@ class TaskAttentionFusion(nn.Module):
     """
     Attention mechanism to fuse task-specific representations with CLS token
     """
-
     def __init__(
         self,
         env_dim: int,
         obj_dim: int,
         type_dim: int,
+        # feature_dim: int,
         hidden_dim: int,
-        num_heads: int = 4,
-        num_layers: int = 2,  # Number of transformer layers
+        num_heads: int = 16,
+        num_layers: int = 1,  # Number of transformer layers
     ):
         super(TaskAttentionFusion, self).__init__()
 
@@ -199,6 +228,8 @@ class TaskAttentionFusion(nn.Module):
         self.env_proj = nn.Linear(env_dim, hidden_dim)
         self.obj_proj = nn.Linear(obj_dim, hidden_dim)
         self.type_proj = nn.Linear(type_dim, hidden_dim)
+
+        # self.feature_dim = nn.Linear(env_dim, hidden_dim)
 
         # Learnable CLS token
         self.cls_token = nn.Parameter(torch.randn(1, 1, hidden_dim))
@@ -214,8 +245,9 @@ class TaskAttentionFusion(nn.Module):
             dropout=0.1,
             activation="gelu",
             batch_first=True,
-            norm_first=True,  # Pre-LN for better training stability
+            norm_first=True,  
         )
+        
         self.transformer = nn.TransformerEncoder(
             encoder_layer,
             num_layers=num_layers,
@@ -230,7 +262,6 @@ class TaskAttentionFusion(nn.Module):
             env_feat: (batch_size, env_dim)
             obj_feat: (batch_size, obj_dim)
             type_feat: (batch_size, type_dim)
-
         Returns:
             fused_repr: (batch_size, hidden_dim) - from CLS token
             attention_weights: For visualization (optional)
@@ -262,3 +293,5 @@ class TaskAttentionFusion(nn.Module):
         fused_repr = self.norm(encoded[:, 0])  # (batch, hidden_dim)
 
         return fused_repr, encoded
+
+
