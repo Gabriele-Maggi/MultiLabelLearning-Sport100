@@ -251,25 +251,18 @@ def collect_all_results(
         },
         {
             "name": "Multi-Label Attention preprocessing",
-            "path": f"{models_dir}/FINAL-RES-SCLR-multitask_model_attention_6_preprocessing_pipe__best_full.pth",
+            "path": f"{models_dir}/FINAL-SCLR-multitask_model_attention_6_prep_best_full.pth",
             "is_multitask": True,
             "attention": True,
             "is_seg_class": False,
         },
-        # {
-        #     "name": "Multi-Label Attention preprocessing",
-        #     "path": f"{models_dir}/FINAL-SCLR-multitask_model_attention_6_prep_best_full.pth",
-        #     "is_multitask": True,
-        #     "attention": True,
-        #     "is_seg_class": False,
-        # },
-        # {
-        #     "name": "Multi-Label Attention w/pre-processing",
-        #     "path": f"{models_dir}/FINAL-SCLR-multitask_model_attention_6_preprocessing_pipe__best_full.pth",
-        #     "is_multitask": True,
-        #     "attention": True,
-        #     "is_seg_class": False,
-        # },
+        {
+            "name": "Multi-Label Attention w/pre-processing",
+            "path": f"{models_dir}/FINAL-SCLR-multitask_model_attention_6_preprocessing_pipe__best_full.pth",
+            "is_multitask": True,
+            "attention": True,
+            "is_seg_class": False,
+        },
         {
             "name": "Seg+Class Model",
             "path": f"{models_dir}/FINAL-SIMCLR-seg_class_model_best.pth",
