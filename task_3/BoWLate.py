@@ -190,7 +190,7 @@ def get_centroids(rgb, n_segments, compactness):
     return labels, centroids
 
 # for baseline version DEPRECATED
-def get_grid_points(image_shape: tuple, n_points: int = GRID_POINTS) -> np.ndarray:
+def get_grid_points(image_shape: tuple, n_points: int = 42) -> np.ndarray:
     """
     Generate a regular grid of approximately n_points (x, y) positions
     spread evenly over the image.
